@@ -24,7 +24,7 @@ import { EventEmitter } from 'node:events';
 import { WebSocket, WebSocketServer } from 'ws';
 import { URL } from 'node:url';
 import Config from '@cocreate/config';
-import { addDistribution, getDistribution } from '@cocreate/utils/distribution';
+import { addAwareness, clearAwareness, getAwareness, removeAwareness } from '@cocreate/utils/awareness';
 import { SegmentReceiver } from '@cocreate/utils/segments';
 import { encodeSegments, decode, decodeSegments } from '@cocreate/coson';
 import { sendSocketSegments, receiveSocketSegment, releaseSocketSegments, clearSocketSegments } from '../transport.js';
@@ -71,13 +71,7 @@ export class SocketServer extends EventEmitter {
         this.organizationBalances = new Map();
         this.clients = new Map();
         this.sockets = new Map();
-        this.distribution = new Map();
-        server.on('db.distribution.set', payload => {
-            // Socket messages always carry top-level organization identity; DB controls do not.
-            if (payload.organization_id || payload.serverId !== this.serverId) return;
-            this.setDistribution(payload.data);
-            return { ...payload, success: true };
-        });
+        this.awareness = new Map();
         this.users = new Map();
 
         // Extract isolated helper properties directly from the server instance
@@ -434,20 +428,28 @@ export class SocketServer extends EventEmitter {
         }
     }
 
-    setDistribution({ organization_id, clientId, distribution } = {}) {
-        if (!this.organizations.get(organization_id)?.clients?.has(clientId)) return;
-        this.distribution ||= new Map();
-        addDistribution(this.distribution, distribution, clientId);
+    setAwareness(socket, references) {
+        if (!socket?.organization_id || !socket?.clientId || this.sockets.get(socket.id) !== socket) return;
+        addAwareness(this.awareness, socket.organization_id, references, socket.clientId);
     }
 
-    getDistributionClients(data) {
+    registerAwareness(data) {
+        if (!Array.isArray(data.awareness) || data.success === false || data.error) return;
+        const socket = this.sockets.get(data.socketId);
+        if (!socket || socket.organization_id !== data.organization_id || socket.clientId !== data.clientId) return;
+        if (data.serverId && data.serverId !== this.serverId) return;
+        if (data.workerId != null && this.workerId != null && String(data.workerId) !== String(this.workerId)) return;
+        this.setAwareness(socket, data.awareness);
+    }
+
+    getAwarenessClients(data) {
         const clients = new Map();
         const organization = this.organizations.get(data.organization_id);
         const origin = (!data.serverId || data.serverId === this.serverId) &&
             (data.workerId == null || this.workerId == null || String(data.workerId) === String(this.workerId)) &&
             this.sockets.get(data.socketId);
         const clientIds = /\.(create|update|delete)$/.test(data.method)
-            ? getDistribution(this.distribution, data.distributionKeys) : new Set();
+            ? getAwareness(this.awareness, data.organization_id, data.awareness) : new Set();
         if (origin && origin.organization_id === data.organization_id) clientIds.add(origin.clientId);
         for (const clientId of clientIds) {
             const sockets = [...organization?.clients?.get(clientId)?.values() ?? []];
@@ -460,7 +462,7 @@ export class SocketServer extends EventEmitter {
 
     getClients(data) {
         try {
-            if (Array.isArray(data.distributionKeys)) return this.getDistributionClients(data);
+            if (Array.isArray(data.awareness)) return this.getAwarenessClients(data);
             if (data.broadcast === "false") data.broadcast = false;
 
             const clients = new Map();
@@ -539,6 +541,7 @@ export class SocketServer extends EventEmitter {
 
                 if (clientSocketsMap.size === 0) {
                     organization.clients.delete(clientId);
+                    removeAwareness(this.awareness, organization_id, clientId);
                 }
 
                 if (organization.clients.size === 0) {
@@ -642,6 +645,8 @@ export class SocketServer extends EventEmitter {
 
             const org = this.organizations.get(orgId);
             if (!org) continue;
+
+            clearAwareness(this.awareness, orgId);
 
             console.log(`[@cocreate/socket] Evicting organization instantly (Shedding/Drain): ${orgId}`);
 
@@ -835,8 +840,7 @@ export class SocketServer extends EventEmitter {
             delete data.serverId;
             delete data.cluster;
             delete data.clusterId;
-            delete data.distributionKeys;
-            delete data.distribution;
+            delete data.awareness;
             // Storage authorization may change organization_id; replies still belong to this connection.
             data.replyOrganizationId = organization_id;
 
@@ -946,6 +950,7 @@ export class SocketServer extends EventEmitter {
     async send(data, options = { operators: false }) {
         data = { ...data };
         delete data.replyOrganizationId;
+        this.registerAwareness(data);
 
         if (data.method === 'organization.balance') {
             this.setOrganizationBalance(data, { propagate: false });
@@ -1027,7 +1032,7 @@ export class SocketServer extends EventEmitter {
         if (cleanData.filter?.query) {
             cleanData.filter = { ...cleanData.filter, query: { ...cleanData.filter.query } };
         }
-        if (Array.isArray(data.distributionKeys)) cleanData.broadcastClient = true;
+        if (Array.isArray(data.awareness)) cleanData.broadcastClient = true;
 
         if (
             cleanData.filter &&
