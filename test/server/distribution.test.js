@@ -7,7 +7,8 @@ import test from 'node:test';
 import Config from '@cocreate/config';
 import { initializeServerDB } from '../../../db/src/server.js';
 import { SocketServer } from '../../src/server/index.js';
-import { BinaryReceiver, deserialize } from '../../src/binary.js';
+import { decode } from '@cocreate/coson';
+import { SegmentReceiver } from '@cocreate/utils/segments';
 
 const organization_id = '000000000000000000000001';
 const scope = { organization_id, storage: 'production', database: 'app', array: 'items' };
@@ -26,11 +27,11 @@ async function fixture(t) {
     const clients = new Map();
     socket.organizations.set(organization_id, { clients });
     function client(id) {
-        const receiver = new BinaryReceiver();
+        const receiver = new SegmentReceiver();
         const connection = { id: `${id}-socket`, clientId: id, organization_id, host: 'localhost', readyState: 1,
             send(payload, callback) {
                 const complete = receiver.push(payload);
-                if (complete) messages.get(id).push(deserialize(complete));
+                if (complete) messages.get(id).push(decode(complete, { operators: false }));
                 callback?.();
             } };
         messages.set(id, []);

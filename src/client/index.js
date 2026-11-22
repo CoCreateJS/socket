@@ -23,8 +23,10 @@
  */
 
 import { ObjectId, uid, uuid, getClientInfo } from "@cocreate/utils";
+import { SegmentReceiver } from "@cocreate/utils/segments";
+import { encodeSegments, decode, decodeSegments } from "@cocreate/coson";
 import config from "@cocreate/config";
-import { BinaryReceiver, deserialize, sendBinary } from "../binary.js";
+import { sendSocketSegments, receiveSocketSegment, releaseSocketSegments, clearSocketSegments } from "../transport.js";
 
 const isBrowser = typeof window !== "undefined";
 
@@ -62,7 +64,13 @@ async function getWebSocketClass() {
 
 const socketsByUrl = new Map();
 const socketsById = new Map();
+const socketProtocolMethods = new Set(["connect", "disconnect", "defer", "heartbeat", "ping", "pong"]);
 const delay = 1000 + Math.floor(Math.random() * 3000);
+
+function isApplicationMessage(data) {
+    return Boolean((data?.method || data?.endpoint) &&
+        !(data.method && socketProtocolMethods.has(data.method)));
+}
 
 let organizationPromise = null;
 let clientInitialization = Promise.resolve();
@@ -127,6 +135,17 @@ const CoCreateSocketClient = {
  * @environment server
  */
     messageQueue: new Map(),
+    messageRejects: {},
+    messageEventHandlers: {},
+    pendingMessages: new Map(),
+    deferredMessages: new Map(),
+    deferredBytes: 0,
+    deferActive: false,
+    deferTimer: null,
+    deferDuration: 3000,
+    deferredProbeUuid: null,
+    maxDeferredMessages: 1000,
+    maxDeferredBytes: 8 * 1024 * 1024,
     /**
      *
  * @public
@@ -277,7 +296,7 @@ const CoCreateSocketClient = {
                 const WebSocketClass = await getWebSocketClass();
                 socket = new WebSocketClass(url, opt);
                 socket.binaryType = "arraybuffer";
-                socket.binaryReceiver = new BinaryReceiver();
+                socket.segmentReceiver = new SegmentReceiver();
                 socket.id = options.socketId;
                 socket.connected = false;
                 socket.clientId = this.clientId;
@@ -298,6 +317,7 @@ const CoCreateSocketClient = {
             const notifyDisconnect = (event) => {
                 socket.connected = false;
                 self.connected = false;
+                self.requeueDeferredProbe();
                 if (socket.__disconnectNotified) return;
                 socket.__disconnectNotified = true;
                 self.__fireListeners({
@@ -309,7 +329,7 @@ const CoCreateSocketClient = {
             };
 
             socket.onclose = function (event) {
-                socket.binaryReceiver?.clear();
+                clearSocketSegments(socket);
                 notifyDisconnect(event);
                 switch (event.code) {
                     case 1000:
@@ -322,7 +342,7 @@ const CoCreateSocketClient = {
             };
 
             socket.onerror = function (event) {
-                socket.binaryReceiver?.clear();
+                clearSocketSegments(socket);
                 notifyDisconnect(event);
                 if (!isBrowser) console.error("[@cocreate/socket] Server socket transport error:", event.error || event);
                 else if (!window.navigator.onLine)
@@ -333,12 +353,21 @@ const CoCreateSocketClient = {
 
             socket.onmessage = function (message) {
                 try {
-                    const complete = socket.binaryReceiver.push(message.data);
+                    const complete = receiveSocketSegment(socket, message.data, typeof message.data !== "string");
                     if (!complete) return;
                     try {
-                        message = deserialize(complete, { operators: true });
+                        message = complete.legacy
+                            ? decode(complete.legacy, { operators: true })
+                            : decodeSegments(complete, { operators: true });
                     } finally {
-                        socket.binaryReceiver.release(complete);
+                        releaseSocketSegments(socket, complete);
+                    }
+                    if (message.method === "defer") {
+                        self.handleDefer(message);
+                        return;
+                    }
+                    if (message.uuid && self.messageEvents[message.uuid] && self.deferActive) {
+                        self.resumeDeferred(message.uuid);
                     }
                     // Transport open precedes server authentication and message setup.
                     // Flush requests only after the server confirms it is ready.
@@ -444,87 +473,268 @@ const CoCreateSocketClient = {
     },
 
     checkMessageQueue() {
-        if (this.messageQueue.size > 0) {
-            for (let [uuid, data] of this.messageQueue) {
-                this.send(data);
+        if (this.deferActive) {
+            for (const [uuid, data] of this.messageQueue) {
                 this.messageQueue.delete(uuid);
+                delete data.status;
+                if (isApplicationMessage(data)) {
+                    if (!this.enqueueDeferred(data)) break;
+                } else {
+                    this.transmit(data).then(sent => {
+                        if (!sent) this.messageQueue.set(uuid, data);
+                    }).catch(error => this.rejectPendingMessage(uuid, error));
+                }
+            }
+            if (!this.deferredProbeUuid) this.scheduleDeferredProbe(0);
+            return;
+        }
+        if (this.deferredMessages.size) this.drainDeferred();
+        if (this.messageQueue.size > 0) {
+            for (const [uuid, data] of this.messageQueue) {
+                this.messageQueue.delete(uuid);
+                this.transmit(data).then(sent => {
+                    if (!sent) this.messageQueue.set(uuid, data);
+                }).catch(error => this.rejectPendingMessage(uuid, error));
             }
         }
     },
 
     send(data = {}) {
-        return new Promise(async (resolve, reject) => {
-            data.clientId = this.clientId;
-            data.frameId = this.frameId;
-
-            if (!data.timeStamp)
-                data.timeStamp = new Date().toISOString();
-
-            if (!data.organization_id)
-                data.organization_id = await this.organization_id();
-
-            if (!data.apikey && this.apikey) data.apikey = this.apikey;
-
-            if (!data.user_id && this.user_id)
-                data.user_id = this.user_id;
-
-            if (!data.uuid) data.uuid = uuid();
-
-            if (!data.namespace) delete data.namespace;
-
-            if (!data.room) delete data.room;
-
-            const UUID = data.uuid;
-            const sockets = await this.getSockets(data);
-
-            for (let socket of sockets) {
-                data.socketId = socket.id;
-                if (!this.messageEvents[UUID])
-                    this.addListener(UUID, resolve);
-
-                if (
-                    socket.connected &&
-                    this.serverOrganization &&
-                    this.serverStorage &&
-                    this.organizationBalance
-                ) {
-                    delete data.status;
-
-                    try {
-                        await sendBinary(socket, data, { operators: true });
-                    } catch (error) {
-                        reject(error);
-                        return;
-                    }
-                    data.status = "sent";
-                } else {
-                    data.status = "queued";
-                }
-
-                if (data.status === "queued") {
-                    this.messageQueue.set(UUID, data);
-                }
-            }
+        return new Promise((resolve, reject) => {
+            this.prepareAndSend(data, resolve, reject).catch(reject);
         });
     },
 
-    addListener(UUID, resolve) {
+    async prepareAndSend(data, resolve, reject) {
+        data.clientId = this.clientId;
+        data.frameId = this.frameId;
+
+        if (!data.timeStamp)
+            data.timeStamp = new Date().toISOString();
+
+        if (!data.organization_id)
+            data.organization_id = await this.organization_id();
+
+        if (!data.apikey && this.apikey) data.apikey = this.apikey;
+
+        if (!data.user_id && this.user_id)
+            data.user_id = this.user_id;
+
+        if (!data.uuid) data.uuid = uuid();
+
+        if (!data.namespace) delete data.namespace;
+
+        if (!data.room) delete data.room;
+
+        const UUID = data.uuid;
+        if (!this.messageEvents[UUID]) this.addListener(UUID, resolve, reject);
+        this.pendingMessages.set(UUID, data);
+        if (this.deferActive && isApplicationMessage(data)) {
+            delete data.status;
+            if (this.enqueueDeferred(data) && this.connected &&
+                !this.deferTimer && !this.deferredProbeUuid) {
+                this.scheduleDeferredProbe(this.deferDuration);
+            }
+            return;
+        }
+
+        let sent;
+        try {
+            sent = await this.transmit(data);
+        } catch (error) {
+            this.rejectPendingMessage(UUID, error);
+            return;
+        }
+        if (!sent) {
+            data.status = "queued";
+            this.messageQueue.set(UUID, data);
+        }
+    },
+
+    async transmit(data) {
+        const sockets = await this.getSockets(data);
+        if (!sockets.length) return false;
+        let sent = false;
+        for (const socket of sockets) {
+            data.socketId = socket.id;
+            if (!(
+                socket.connected &&
+                this.serverOrganization &&
+                this.serverStorage &&
+                this.organizationBalance
+            )) return false;
+
+            delete data.status;
+            await sendSocketSegments(socket, encodeSegments(data, { operators: true }));
+            data.status = "sent";
+            sent = true;
+        }
+        return sent;
+    },
+
+    deferredMessageSize(data) {
+        const encoded = encodeSegments(data, { operators: true });
+        return new TextEncoder().encode(encoded.json).byteLength +
+            (encoded.index?.byteLength || 0) +
+            encoded.binaries.reduce((size, binary) => size + binary.byteLength, 0);
+    },
+
+    enqueueDeferred(data, first = false) {
+        const uuid = data.uuid;
+        if (!uuid) return false;
+        if (this.deferredMessages.has(uuid)) {
+            if (first) {
+                const entries = [...this.deferredMessages];
+                const entry = this.deferredMessages.get(uuid);
+                this.deferredMessages.clear();
+                this.deferredMessages.set(uuid, entry);
+                for (const [key, value] of entries) if (key !== uuid) this.deferredMessages.set(key, value);
+            }
+            return true;
+        }
+        try {
+            const size = this.deferredMessageSize(data);
+            if (this.deferredMessages.size >= this.maxDeferredMessages ||
+                this.deferredBytes + size > this.maxDeferredBytes) {
+                throw new Error("Socket defer queue capacity exceeded");
+            }
+            const entry = { data, size };
+            if (first) {
+                const entries = [...this.deferredMessages];
+                this.deferredMessages.clear();
+                this.deferredMessages.set(uuid, entry);
+                for (const [key, value] of entries) this.deferredMessages.set(key, value);
+            } else this.deferredMessages.set(uuid, entry);
+            this.deferredBytes += size;
+            return true;
+        } catch (error) {
+            this.rejectPendingMessage(uuid, error);
+            return false;
+        }
+    },
+
+    removeDeferred(uuid) {
+        const entry = this.deferredMessages.get(uuid);
+        if (!entry) return;
+        this.deferredMessages.delete(uuid);
+        this.deferredBytes = Math.max(0, this.deferredBytes - entry.size);
+    },
+
+    handleDefer(message) {
+        const data = this.pendingMessages.get(message.uuid);
+        this.messageQueue.delete(message.uuid);
+        if (!data) return;
+        this.deferredProbeUuid = null;
+        this.deferActive = true;
+        const duration = Number(message.duration);
+        this.enqueueDeferred(data, true);
+        this.deferDuration = Number.isFinite(duration) && duration >= 0 ? duration : 3000;
+        this.scheduleDeferredProbe(this.deferDuration);
+    },
+
+    scheduleDeferredProbe(duration) {
+        clearTimeout(this.deferTimer);
+        this.deferTimer = setTimeout(() => {
+            this.deferTimer = null;
+            this.resumeOneDeferred();
+        }, duration);
+    },
+
+    async resumeOneDeferred() {
+        if (!this.deferActive || !this.deferredMessages.size) return;
+        const [uuid, { data }] = this.deferredMessages.entries().next().value;
+        this.removeDeferred(uuid);
+        this.deferredProbeUuid = uuid;
+        try {
+            const sent = await this.transmit(data);
+            if (!sent) {
+                if (this.deferredProbeUuid === uuid) this.deferredProbeUuid = null;
+                this.enqueueDeferred(data, true);
+            }
+        } catch (error) {
+            if (this.deferredProbeUuid === uuid) this.deferredProbeUuid = null;
+            this.rejectPendingMessage(uuid, error);
+        }
+    },
+
+    requeueDeferredProbe() {
+        const uuid = this.deferredProbeUuid;
+        if (!uuid) return;
+        this.deferredProbeUuid = null;
+        const data = this.pendingMessages.get(uuid);
+        if (data) this.enqueueDeferred(data, true);
+    },
+
+    resumeDeferred(uuid) {
+        this.removeDeferred(uuid);
+        this.deferredProbeUuid = null;
+        this.deferActive = false;
+        clearTimeout(this.deferTimer);
+        this.deferTimer = null;
+        this.drainDeferred().catch(error => {
+            console.error("[@cocreate/socket] Failed to drain deferred messages:", error);
+        });
+    },
+
+    async drainDeferred() {
+        if (this.drainingDeferred || this.deferActive) return;
+        this.drainingDeferred = true;
+        try {
+            while (!this.deferActive && this.deferredMessages.size) {
+                const [uuid, { data }] = this.deferredMessages.entries().next().value;
+                this.removeDeferred(uuid);
+                let sent;
+                try {
+                    sent = await this.transmit(data);
+                } catch (error) {
+                    this.rejectPendingMessage(uuid, error);
+                    continue;
+                }
+                if (!sent) {
+                    this.enqueueDeferred(data);
+                    break;
+                }
+            }
+        } catch (error) {
+            console.error("[@cocreate/socket] Failed to drain deferred messages:", error);
+        } finally {
+            this.drainingDeferred = false;
+        }
+    },
+
+    rejectPendingMessage(uuid, error) {
+        const handler = this.messageEventHandlers[uuid];
+        if (handler) {
+            if (isBrowser) window.removeEventListener(uuid, handler);
+            else process.off(uuid, handler);
+        }
+        const reject = this.messageRejects[uuid];
+        delete this.messageEvents[uuid];
+        delete this.messageRejects[uuid];
+        delete this.messageEventHandlers[uuid];
+        this.pendingMessages.delete(uuid);
+        this.messageQueue.delete(uuid);
+        this.removeDeferred(uuid);
+        reject?.(error);
+    },
+
+    addListener(UUID, resolve, reject) {
         this.messageEvents[UUID] = resolve;
+        this.messageRejects[UUID] = reject;
+        const listener = data => {
+            delete this.messageEvents[UUID];
+            delete this.messageRejects[UUID];
+            delete this.messageEventHandlers[UUID];
+            this.pendingMessages.delete(UUID);
+            resolve(data);
+        };
+        this.messageEventHandlers[UUID] = listener;
         if (isBrowser) {
-            const self = this;
-            window.addEventListener(
-                UUID,
-                function (event) {
-                    delete self.messageEvents[UUID];
-                    resolve(event.detail);
-                },
-                { once: true }
-            );
+            const eventListener = event => listener(event.detail);
+            this.messageEventHandlers[UUID] = eventListener;
+            window.addEventListener(UUID, eventListener, { once: true });
         } else {
-            process.once(UUID, (data) => {
-                delete this.messageEvents[UUID];
-                resolve(data);
-            });
+            process.once(UUID, listener);
         }
     },
 

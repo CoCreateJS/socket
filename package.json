@@ -51,7 +51,7 @@
     },
     "./server": "./src/server/index.js",
     "./client": "./src/client/index.js",
-    "./binary": "./src/binary.js"
+    "./transport": "./src/transport.js"
   },
   "browser": "./src/client/index.js"
 }

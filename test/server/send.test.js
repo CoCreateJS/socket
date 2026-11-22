@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { SocketServer } from '../../src/server/index.js';
-import { BinaryReceiver, deserialize } from '../../src/binary.js';
+import { decodeSegments } from '@cocreate/coson';
+import { receiveSocketSegment, releaseSocketSegments } from '../../src/transport.js';
 
 function fixture() {
     const manager = new EventEmitter();
@@ -20,14 +21,16 @@ function fixture() {
         crud: { send: data => manager.emit(data.method, data) }
     };
     function socket(id, clientId = 'client', failure) {
-        const receiver = new BinaryReceiver();
         const socket = {
-            id, clientId, organization_id: 'org', readyState: 1, binaryReceiver: receiver,
+            id, clientId, organization_id: 'org', readyState: 1,
             send(payload, callback) {
                 attempts.push(id);
                 if (failure === 'throw') throw new Error('write failed');
-                const complete = receiver.push(payload);
-                if (complete) socket.lastMessage = deserialize(complete);
+                const complete = receiveSocketSegment(socket, payload, typeof payload !== 'string');
+                if (complete) {
+                    socket.lastMessage = decodeSegments(complete, { operators: false });
+                    releaseSocketSegments(socket, complete);
+                }
                 setImmediate(() => callback?.(failure ? new Error('write failed') : undefined));
             }
         };
@@ -143,8 +146,9 @@ test('socket send is local-only, resolves undefined, and preserves the routing e
     Object.assign(f.manager.server, { id: 'node', workerId: 1, cluster_id: 'local-cluster' });
     const write = socket.send;
     socket.send = (payload, callback) => {
-        const complete = socket.binaryReceiver?.push(payload);
-        const message = complete && deserialize(complete);
+        const complete = receiveSocketSegment(socket, payload, typeof payload !== 'string');
+        const message = complete && decodeSegments(complete, { operators: false });
+        if (complete) releaseSocketSegments(socket, complete);
         if (!message) return write(payload, callback);
         for (const field of ['serverId', 'workerId', 'clusterId']) assert.equal(field in message, false);
         write(payload, callback);

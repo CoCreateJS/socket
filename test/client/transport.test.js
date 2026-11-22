@@ -2,7 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { WebSocketServer } from 'ws';
 import { SocketClient } from '../../src/client/index.js';
-import { BinaryReceiver, deserialize, sendBinary } from '../../src/binary.js';
+import { encodeSegments, decodeSegments } from '@cocreate/coson';
+import { receiveSocketSegment, releaseSocketSegments, sendSocketSegments } from '../../src/transport.js';
+
+const sendEncoded = (socket, value, options) => sendSocketSegments(socket, encodeSegments(value, options));
 
 test('client indexes the same socket by URL and ID and deletes both references', () => {
     const socket = {
@@ -49,21 +52,21 @@ for (const denied of [false, true]) {
             let ready = false;
             const timer = setTimeout(() => {
                 ready = true;
-                sendBinary(socket, { method: 'connect', connectedKey: `/${organization_id}` });
+                sendEncoded(socket, { method: 'connect', connectedKey: `/${organization_id}` }, { operators: false });
             }, 30);
             socket.on('close', () => clearTimeout(timer));
-            const receiver = new BinaryReceiver();
+            const receiver = {};
             socket.on('message', (message, isBinary) => {
-                assert.equal(isBinary, true);
                 if (!ready) earlyRequests++;
-                const complete = receiver.push(message);
+                const complete = receiveSocketSegment(receiver, message, isBinary);
                 if (!complete) return;
-                const request = deserialize(complete);
+                const request = decodeSegments(complete, { operators: false });
+                releaseSocketSegments(receiver, complete);
                 requests.push(request);
-                sendBinary(socket, {
+                sendEncoded(socket, {
                     ...request, broadcastSender: false,
-                    ...(denied ? { error: 'read denied' } : { object: [{ _id: 'local-test' }] })
-                });
+                    ...(denied ? { error: 'read denied' } : { object: [{ _id: 'local-test', file: 'binary[0]', binary: [{ $Uint8Array: new Uint8Array([4, 5, 6]) }] }] })
+                }, { operators: false });
             });
         });
         const pending = SocketClient.send({
@@ -74,7 +77,7 @@ for (const denied of [false, true]) {
         if (denied) {
             assert.equal(response.error, 'read denied');
         } else {
-            assert.deepEqual(response.object, [{ _id: 'local-test' }]);
+            assert.deepEqual(response.object, [{ _id: 'local-test', file: new Uint8Array([4, 5, 6]) }]);
         }
         assert.equal(response.uuid, requests[0].uuid);
         assert.equal(earlyRequests, 0);
@@ -87,3 +90,71 @@ for (const denied of [false, true]) {
         assert.equal(SocketClient.get(socket.id), socket);
     });
 }
+
+test('client holds all app messages, retries one deferred request, then drains on recovery', { timeout: 5000 }, async t => {
+    await SocketClient.init();
+    const server = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+    await new Promise(resolve => server.once('listening', resolve));
+    const host = `ws://127.0.0.1:${server.address().port}`;
+    const organization_id = 'client-defer-test';
+    const url = `${host}/${organization_id}`;
+    const requests = [];
+    let firstDefers = 0;
+    let firstDeferred;
+    const firstDeferredPromise = new Promise(resolve => { firstDeferred = resolve; });
+
+    t.after(async () => {
+        clearTimeout(SocketClient.deferTimer);
+        SocketClient.deferTimer = null;
+        SocketClient.deferActive = false;
+        SocketClient.deferredMessages.clear();
+        SocketClient.deferredBytes = 0;
+        const socket = SocketClient.get(url);
+        if (socket) {
+            socket.onclose = null;
+            socket.onerror = null;
+            socket.terminate();
+            SocketClient.delete(url);
+        }
+        for (const socket of server.clients) socket.terminate();
+        await new Promise(resolve => server.close(resolve));
+    });
+
+    server.on('connection', socket => {
+        sendEncoded(socket, { method: 'connect', connectedKey: `/${organization_id}` }, { operators: false });
+        const receiver = {};
+        socket.on('message', async (frame, isBinary) => {
+            const complete = receiveSocketSegment(receiver, frame, isBinary);
+            if (!complete) return;
+            const request = decodeSegments(complete, { operators: false });
+            releaseSocketSegments(receiver, complete);
+            requests.push(request.method);
+            if (request.method === 'first' && firstDefers < 2) {
+                firstDefers++;
+                await sendEncoded(socket, {
+                    method: 'defer', uuid: request.uuid, duration: 100,
+                    broadcastSender: false
+                }, { operators: false });
+                if (firstDefers === 1) firstDeferred();
+                return;
+            }
+            await sendEncoded(socket, { ...request, broadcastSender: false, accepted: true }, { operators: false });
+        });
+    });
+
+    const first = SocketClient.send({ method: 'first', host, organization_id });
+    await firstDeferredPromise;
+    for (let attempt = 0; attempt < 100 && !SocketClient.deferActive; attempt++)
+        await new Promise(resolve => setTimeout(resolve, 1));
+    assert.equal(SocketClient.deferActive, true);
+
+    const second = SocketClient.send({ method: 'second', host, organization_id });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.deepEqual(requests, ['first'], 'new application messages stay held during the defer window');
+
+    const [firstResponse, secondResponse] = await Promise.all([first, second]);
+    assert.equal(firstResponse.accepted, true);
+    assert.equal(secondResponse.accepted, true);
+    assert.deepEqual(requests, ['first', 'first', 'first', 'second']);
+    assert.equal(SocketClient.deferActive, false);
+});

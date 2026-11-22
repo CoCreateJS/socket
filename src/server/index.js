@@ -25,7 +25,26 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { URL } from 'node:url';
 import Config from '@cocreate/config';
 import { addDistribution, getDistribution } from '@cocreate/utils/distribution';
-import { BinaryReceiver, deserialize, sendBinary } from '../binary.js';
+import { SegmentReceiver } from '@cocreate/utils/segments';
+import { encodeSegments, decode, decodeSegments } from '@cocreate/coson';
+import { sendSocketSegments, receiveSocketSegment, releaseSocketSegments, clearSocketSegments } from '../transport.js';
+
+const defaultSocketConfig = { defer: { memory: { on: 85, off: 80 }, duration: 3000 } };
+const socketProtocolMethods = new Set(['connect', 'disconnect', 'defer', 'heartbeat', 'ping', 'pong']);
+
+function mergeConfig(target, source) {
+    for (const [key, value] of Object.entries(source || {})) {
+        if (value && typeof value === 'object' && !Array.isArray(value)) {
+            target[key] = mergeConfig({ ...(target[key] || {}) }, value);
+        } else if (value !== undefined) target[key] = value;
+    }
+    return target;
+}
+
+function isApplicationMessage(data) {
+    return Boolean((data?.method || data?.endpoint) &&
+        !(data.method && socketProtocolMethods.has(data.method)));
+}
 
 /**
  *
@@ -33,12 +52,16 @@ import { BinaryReceiver, deserialize, sendBinary } from '../binary.js';
  * @environment server
  */
 export class SocketServer extends EventEmitter {
-    constructor(server) {
+    constructor(server, socketConfig = defaultSocketConfig) {
         super();
 
         // Cache reference to primary server process manager - Must be defined
         this.server = server;
         this.serverId = server.id;
+        this.config = socketConfig;
+        this.deferConfig = socketConfig.defer || {};
+        this.isDeferActive = false;
+        server.on('telemetry', payload => this.updateDeferState(payload?.data || payload));
 
         // Dynamic reference tracking context bound to our cluster process topology
         this.workerId = server.workerId;
@@ -143,7 +166,45 @@ export class SocketServer extends EventEmitter {
     }
 
     static async init(server) {
-        return new SocketServer(server);
+        const socketConfig = mergeConfig({}, defaultSocketConfig);
+        const systemConfig = await Config.get('socket');
+        if (systemConfig) mergeConfig(socketConfig, systemConfig);
+        if (server.organization_id) {
+            const databaseConfig = await Config.query({
+                type: 'socket',
+                organization_id: server.organization_id,
+                server: server.host,
+                cluster: server.cluster_id,
+                worker: server.workerId
+            }, server.crud);
+            if (databaseConfig) mergeConfig(socketConfig, databaseConfig);
+        }
+        return new SocketServer(server, socketConfig);
+    }
+
+    updateDeferState(data = {}) {
+        const on = Number(this.deferConfig.memory?.on);
+        const off = Number(this.deferConfig.memory?.off);
+        const max = Number(data.memory?.max);
+        const min = Number(data.memory?.min);
+        if (!Number.isFinite(on) || !Number.isFinite(off) || off < 0 || off >= on || on > 100) return;
+        if (!this.isDeferActive && Number.isFinite(max) && max >= on) this.isDeferActive = true;
+        else if (this.isDeferActive && Number.isFinite(min) && min <= off) this.isDeferActive = false;
+    }
+
+    deferMessage(socket, data) {
+        const configuredDuration = Number(this.deferConfig.duration);
+        const duration = Number.isFinite(configuredDuration) && configuredDuration >= 0
+            ? configuredDuration
+            : 3000;
+        this._safeSend(socket, {
+            method: 'defer',
+            duration,
+            uuid: data.uuid,
+            clientId: data.clientId,
+            frameId: data.frameId,
+            broadcastSender: false
+        });
     }
 
     upgrade(request, socket, head, protocol) {
@@ -266,7 +327,7 @@ export class SocketServer extends EventEmitter {
 
     onWebSocket(socket) {
         const self = this;
-        socket.binaryReceiver = new BinaryReceiver();
+        socket.segmentReceiver = new SegmentReceiver();
 
         socket.isAlive = true;
         socket.on("pong", () => {
@@ -280,7 +341,7 @@ export class SocketServer extends EventEmitter {
         });
 
         socket.on("close", () => {
-            socket.binaryReceiver.clear();
+            clearSocketSegments(socket);
             // Guard: If we are intentionally tearing down, bypass redundant delete cycles
             if (socket.bypassDeleteCascade) {
                 socket.removeAllListeners();
@@ -290,7 +351,7 @@ export class SocketServer extends EventEmitter {
         });
 
         socket.on("error", () => {
-            socket.binaryReceiver.clear();
+            clearSocketSegments(socket);
             if (socket.bypassDeleteCascade) {
                 socket.removeAllListeners();
                 return;
@@ -719,25 +780,31 @@ export class SocketServer extends EventEmitter {
 
     async onMessage(socket, message, isBinary = true) {
         try {
-            if (!isBinary) return this._safeSend(socket, { error: "Socket payload must be binary" });
-            const complete = socket.binaryReceiver.push(message);
+            const complete = receiveSocketSegment(socket, message, isBinary);
             if (!complete) return;
+
+            let data;
+            try {
+                data = complete.legacy
+                    ? decode(complete.legacy, { operators: false })
+                    : decodeSegments(complete, { operators: false });
+            } catch (err) {
+                return this._safeSend(socket, { error: "Invalid binary payload" });
+            } finally {
+                releaseSocketSegments(socket, complete);
+            }
+
+            if (this.isDeferActive && isApplicationMessage(data)) {
+                this.deferMessage(socket, data);
+                return;
+            }
 
             this.server.usage.send({
                 organization_id: socket.organization_id,
                 type: "ingress",
-                payload: complete,
-                bytes: complete.byteLength
+                payload: complete.legacy || complete.json,
+                bytes: complete.legacy?.byteLength ?? (complete.json.length + complete.binaries.reduce((size, binary) => size + binary.byteLength, 0))
             });
-
-            let data;
-            try {
-                data = deserialize(complete, { operators: false });
-            } catch (err) {
-                return this._safeSend(socket, { error: "Invalid binary payload" });
-            } finally {
-                socket.binaryReceiver.release(complete);
-            }
 
             if (data.method || data.endpoint) {
                 await this.Message(socket, data);
@@ -876,7 +943,7 @@ export class SocketServer extends EventEmitter {
         }
     }
 
-    async send(data, options = { operators: true }) {
+    async send(data, options = { operators: false }) {
         data = { ...data };
         delete data.replyOrganizationId;
 
@@ -1021,10 +1088,10 @@ export class SocketServer extends EventEmitter {
     }
 
     // Helper to send payloads safely on valid connections without throwing frame failures
-    async _safeSend(socket, payload, options = { operators: true }) {
+    async _safeSend(socket, payload, options = { operators: false }) {
         try {
             if (socket && socket.readyState === WebSocket.OPEN) {
-                return await sendBinary(socket, payload, options);
+                return await sendSocketSegments(socket, encodeSegments(payload, options));
             }
         } catch (err) {
             console.error("[@cocreate/socket] Error safely writing to socket:", err);

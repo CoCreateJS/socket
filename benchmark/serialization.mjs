@@ -1,7 +1,7 @@
 import { performance } from 'node:perf_hooks';
 import { encode as cborEncode, decode as cborDecode } from 'cbor-x';
 import { encode as cosonEncode, decode as cosonDecode } from '@cocreate/coson';
-import { BinaryReceiver, createFrames } from '../src/binary.js';
+import { SegmentReceiver, createFrames } from '@cocreate/utils/segments';
 
 const runs = Number(process.env.BENCH_RUNS || 300);
 const small = {
@@ -45,7 +45,7 @@ function forwardCoSON(value) {
 
 function transport(value, encode, decode) {
     const wire = encode(value);
-    const receiver = new BinaryReceiver();
+    const receiver = new SegmentReceiver();
     let complete;
     for (const chunk of createFrames(wire, 64 * 1024)) complete = receiver.push(chunk) || complete;
     if (!complete) throw new Error('transport did not reassemble');
@@ -55,7 +55,7 @@ function transport(value, encode, decode) {
 }
 
 function chunkAndReassemble(bytes) {
-    const receiver = new BinaryReceiver();
+    const receiver = new SegmentReceiver();
     let complete;
     for (const chunk of createFrames(bytes, 64 * 1024)) complete = receiver.push(chunk) || complete;
     if (!complete) throw new Error('chunking did not reassemble');

@@ -22,6 +22,7 @@ For complete API references, protocol event schemas, configuration guides, and e
 - [Client and socket selection](#client-and-socket-selection)
 - [Authorization](#authorization)
 - [Server mesh](#server-mesh)
+- [Defer under memory pressure](#defer-under-memory-pressure)
 - [Heartbeat and disconnection](#heartbeat-and-disconnection)
 - [Installation](#installation)
 - [Announcements and roadmap](#announcements-and-roadmap)
@@ -190,6 +191,21 @@ component responses and cross-worker or peer delivery.
 ## Heartbeat and disconnection
 
 The server sends WebSocket ping frames every 30 seconds. Connections that do not answer with a pong before the next heartbeat are terminated and removed from the organization, client, socket, and user maps. Reconnection and queued client messages are managed by SocketClient rather than buffered by the server.
+
+## Defer under memory pressure
+
+Socket Server reads `socket.defer` configuration and listens to the worker's local `telemetry` event. When memory reaches `on`, it responds to application messages with `{ method: "defer", duration }` without dispatching them. It clears defer when an aggregate reaches `off`.
+
+```js
+socket: {
+    defer: {
+        memory: { on: 85, off: 80 },
+        duration: 3000
+    }
+}
+```
+
+SocketClient holds application messages during defer and retries one pending message after the supplied duration. A repeated defer starts another wait; an accepted response resumes the queue. The client caps this queue at 1,000 messages and 8 MiB, rejecting new messages beyond that limit. WebSocket ping/pong and protocol control messages continue while application messages are held.
 
 ---
 
