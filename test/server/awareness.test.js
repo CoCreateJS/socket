@@ -5,33 +5,37 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
 import Config from '@cocreate/config';
-import { initializeServerDB } from '../../../db/src/server.js';
+import { createDB } from '../../../db/src/index.js';
 import { SocketServer } from '../../src/server/index.js';
-import { decode } from '@cocreate/coson';
-import { SegmentReceiver } from '@cocreate/utils/segments';
+import { decodeSegments } from '@cocreate/coson';
+import { getAwareness } from '@cocreate/utils/awareness';
+import { receiveSocketSegment, releaseSocketSegments } from '../../src/transport.js';
 
 const organization_id = '000000000000000000000001';
 const scope = { organization_id, storage: 'production', database: 'app', array: 'items' };
 async function fixture(t) {
     t.mock.method(Config, 'prompt', async () => ({}));
     const previous = new Map(['socket.destroyAll', 'socket.destroyOrgs', 'organization.balance'].map(event => [event, process.listeners(event)]));
-    const directory = await mkdtemp(join(tmpdir(), 'socket-distribution-'));
+    const directory = await mkdtemp(join(tmpdir(), 'socket-awareness-'));
     const server = Object.assign(new EventEmitter(), { id: 'node', workerId: 1, isPrimary: true, workers: new Map(),
         cluster: Object.assign(new EventEmitter(), { send() {} }), usage: { send() {} } });
-    const controls = [];
-    server.send = async payload => { controls.push(payload); return payload; };
-    const db = initializeServerDB(server, { directory, writeBehind: false });
+    server.workers.awareness = new Map();
+    const requests = [];
+    server.send = async payload => payload;
+    const db = createDB(server, { directory });
     const socket = new SocketServer(server);
     server.socket = socket;
     const messages = new Map();
     const clients = new Map();
     socket.organizations.set(organization_id, { clients });
     function client(id) {
-        const receiver = new SegmentReceiver();
         const connection = { id: `${id}-socket`, clientId: id, organization_id, host: 'localhost', readyState: 1,
             send(payload, callback) {
-                const complete = receiver.push(payload);
-                if (complete) messages.get(id).push(decode(complete, { operators: false }));
+                const complete = receiveSocketSegment(connection, payload, typeof payload !== 'string');
+                if (complete) {
+                    messages.get(id).push(decodeSegments(complete, { operators: false }));
+                    releaseSocketSegments(connection, complete);
+                }
                 callback?.();
             } };
         messages.set(id, []);
@@ -41,32 +45,33 @@ async function fixture(t) {
     }
     server.crud = { send: async request => {
         assert.equal(request.subscription, undefined);
+        requests.push(request);
         const result = await db.send({ ...scope, ...request });
-        await socket.send({ ...result, log: false, serverId: server.id, workerId: server.workerId });
+        await socket.send({ ...result, log: false, socketId: request.socketId, clientId: request.clientId,
+            serverId: server.id, workerId: server.workerId });
     } };
     t.after(async () => {
         socket.close();
-        await db.close();
+        await db.flushDisk();
         for (const [event, listeners] of previous)
             for (const listener of process.listeners(event)) if (!listeners.includes(listener)) process.removeListener(event, listener);
         await rm(directory, { recursive: true, force: true });
     });
-    return { server, db, socket, client, messages, controls, clear() { for (const values of messages.values()) values.length = 0; } };
+    return { server, db, socket, client, messages, requests, clear() { for (const values of messages.values()) values.length = 0; } };
 }
 
-test('DB sets worker and socket distribution from ordinary CRUD; only matching clients receive changes', async t => {
+test('CRUD awareness references index clients and route matching changes', async t => {
     const f = await fixture(t);
     const created = await f.db.send({ ...scope, method: 'object.create', object: [{ value: 1 }, { value: 2 }] });
     const [first, second] = created.object;
     const a = f.client('a'), b = f.client('b'), c = f.client('c');
     f.client('unused');
     await f.socket.Message(a, { method: 'object.read', object: { _id: first._id } });
-    const reference = f.messages.get('a')[0].distribution[0];
-    assert.deepEqual([...f.socket.distribution.get(reference)], ['a']);
-    assert.deepEqual([...f.server.workers.distribution.get(reference)], [1]);
+    const reference = f.messages.get('a')[0].awareness[0];
+    assert.deepEqual([...getAwareness(f.socket.awareness, organization_id, [reference])], ['a']);
     await f.socket.Message(b, { method: 'object.read', object: { _id: first._id } });
     await f.socket.Message(c, { method: 'object.read', object: { _id: second._id } });
-    assert.deepEqual([...f.socket.distribution.get(reference)], ['a', 'b']);
+    assert.deepEqual([...getAwareness(f.socket.awareness, organization_id, [reference])], ['a', 'b']);
     assert.equal(f.messages.get('a').length, 1, 'another read returns only to its requester');
     f.clear();
     await f.socket.Message(a, { method: 'object.update', object: { _id: first._id, $inc: { value: 2 } } });
@@ -76,12 +81,11 @@ test('DB sets worker and socket distribution from ordinary CRUD; only matching c
     assert.equal(f.messages.get('unused').length, 0);
     assert.equal(f.messages.get('b')[0].method, 'object.update');
     assert.equal(f.messages.get('b')[0].object[0].value, 3);
-    assert.ok([...f.messages.values()].flat().every(message => message.method !== 'db.distribution.set'));
-})
+});
 
-test('empty list reads receive future creates and recipient authorization still applies', async t => {
+test('empty filtered reads register the branch for future matching creates', async t => {
     const f = await fixture(t);
-    await f.db.send({ ...scope, method: 'array.create' });
+    await f.db.send({ organization_id, storage: 'production', database: 'app', method: 'array.create', array: { name: 'items' } });
     const a = f.client('a'), b = f.client('b'), c = f.client('c');
     await f.socket.Message(b, { method: 'object.read', filter: { query: { value: 5 } } });
     await f.socket.Message(c, { method: 'object.read', filter: { query: { value: 5 } } });
@@ -94,21 +98,21 @@ test('empty list reads receive future creates and recipient authorization still 
     assert.equal(f.messages.get('c').length, 0);
 });
 
-test('clients cannot inject distribution control messages or select their worker', async t => {
+test('clients cannot forge awareness references or choose a worker', async t => {
     const f = await fixture(t);
     const a = f.client('a');
-    await f.socket.Message(a, { method: 'db.distribution.set', serverId: f.server.id,
-        data: { organization_id, clientId: 'a', distribution: ['forged'] } });
-    assert.equal(f.socket.distribution.has('forged'), false);
-    await f.socket.Message(a, { method: 'object.create', worker: 99, workerId: 99, server: 'another-node',
-        distribution: ['forged'], distributionKeys: ['forged'], object: { value: 1 } });
+    await f.socket.Message(a, { method: 'object.create', worker: 99, workerId: 99,
+        awareness: ['forged-reference'], object: { value: 1 } });
+    assert.equal(f.requests[0].worker, undefined);
+    assert.equal(f.requests[0].workerId, undefined);
+    assert.equal(f.requests[0].awareness, undefined);
+    assert.equal(getAwareness(f.socket.awareness, organization_id, ['forged-reference']).size, 0);
     assert.equal(f.messages.get('a')[0].success, true);
-    assert.ok([...f.server.workers.distribution.values()].every(workers => !workers.has(99)));
 });
 
-test('Socket exposes distribution without legacy subscription methods', async t => {
+test('Socket stores awareness without legacy subscription methods', async t => {
     const f = await fixture(t);
-    assert.ok(f.socket.distribution instanceof Map);
+    assert.ok(f.socket.awareness instanceof Map);
     for (const method of ['subscribe', 'unsubscribe', 'removeSubscriptions', 'getSubscribers']) {
         assert.equal(method in f.socket, false);
     }

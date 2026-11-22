@@ -83,7 +83,7 @@ Set `socket.chunkSize` through CoCreate's existing configuration system in KiB. 
 -   `broadcastClient` controls whether a received server message is relayed to the browser's other same-origin contexts.
 -   `broadcastSender: false` prevents the originating frame from firing normal method listeners for the response. The response still returns and resolves its UUID promise.
 
-The socket server sends to one connected socket for each selected `clientId`. If one socket cannot be reached, it can try another socket belonging to that client. Browser-context distribution is then handled by the client when `broadcastClient` is enabled.
+The socket server sends to one connected socket for each selected `clientId`. If one socket cannot be reached, it can try another socket belonging to that client. Browser-context awareness is then handled by the client when `broadcastClient` is enabled.
 
 ## Browser-context delivery
 
@@ -160,7 +160,7 @@ Incoming envelopes are dispatched as follows:
 - `socketId` identifies the originating socket and its client.
 - A server-originated direct message can provide `clientId` as one string or an array of strings.
 
-For each selected client, the server attempts its connected sockets in order and stops after the first successful write. The originating socket is tried first for its client, including distribution delivery. Distribution references select clients, with other sockets for those clients available as fallbacks. A write succeeds only when the WebSocket send callback reports no error. This provides socket failover without sending duplicate copies to every socket belonging to the same browser client.
+For each selected client, the server attempts its connected sockets in order and stops after the first successful write. The originating socket is tried first for its client, including awareness-routed delivery. Awareness references select clients, with other sockets for those clients available as fallbacks. A write succeeds only when the WebSocket send callback reports no error. This provides socket failover without sending duplicate copies to every socket belonging to the same browser client.
 
 `broadcastClient` and `broadcastSender` are forwarded to SocketClient. Browser-context relaying and originating-frame listener suppression are handled by the client implementation in this package; they do not change socket selection on the server.
 

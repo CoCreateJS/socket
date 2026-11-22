@@ -11,7 +11,7 @@ function fixture() {
     const attempts = [];
     const usage = [];
     const clients = new Map();
-    manager.distribution = new Map();
+    manager.awareness = new Map();
     manager.organizations = new Map([['org', { clients }]]);
     manager.sockets = new Map();
     manager.server = {
@@ -72,23 +72,23 @@ for (const failure of ['closed', 'callback', 'throw']) {
     });
 }
 
-test('distribution delivery includes the origin and uses other tabs as fallback', async () => {
+test('awareness delivery includes the origin and uses other tabs as fallback', async () => {
     const f = fixture();
     f.socket('fallback');
     const origin = f.socket('origin', 'client', 'callback');
     f.socket('registered', 'other-client');
     f.socket('unrelated', 'unrelated-client');
-    f.manager.setDistribution({ organization_id: 'org', clientId: 'other-client', distribution: ['updates'] });
-    assert.deepEqual(await f.send({ method: 'object.update', socketId: origin.id, distributionKeys: ['updates'] }), ['other-client', 'client']);
+    f.manager.setAwareness(f.manager.sockets.get('registered'), ['updates']);
+    assert.deepEqual(await f.send({ method: 'object.update', socketId: origin.id, awareness: ['updates'] }), ['other-client', 'client']);
     assert.deepEqual(f.attempts, ['registered', 'origin', 'fallback']);
 });
 
-test('distribution ordering cannot select an older tab before the origin', async () => {
+test('awareness ordering cannot select an older tab before the origin', async () => {
     const f = fixture();
     f.socket('older');
     const origin = f.socket('origin');
-    f.manager.setDistribution({ organization_id: 'org', clientId: 'client', distribution: ['updates'] });
-    await f.send({ method: 'object.update', socketId: origin.id, distributionKeys: ['updates'] });
+    f.manager.setAwareness(origin, ['updates']);
+    await f.send({ method: 'object.update', socketId: origin.id, awareness: ['updates'] });
     assert.deepEqual(f.attempts, ['origin']);
 });
 
@@ -121,18 +121,18 @@ test('socket payload data is preserved without participating in recipient select
     assert.deepEqual(delivered.socket, socket);
 });
 
-for (const lookup of ['no matches', 'no distribution', 'no organization', 'unregistered broadcast']) {
+for (const lookup of ['no matches', 'no awareness', 'no organization', 'unregistered broadcast']) {
     test(`requester remains a recipient with ${lookup}`, async () => {
         const f = fixture();
         const origin = f.socket('origin');
-        const data = { socketId: origin.id, distributionKeys: ['missing'] };
-        if (lookup === 'no distribution') {
-            delete f.manager.distribution;
+        const data = { socketId: origin.id, awareness: ['missing'] };
+        if (lookup === 'no awareness') {
+            delete f.manager.awareness;
         } else if (lookup === 'no organization') {
             f.manager.organizations.clear();
         } else if (lookup === 'unregistered broadcast') {
             f.clients.clear();
-            delete data.distributionKeys;
+            delete data.awareness;
             data.broadcast = true;
         }
         assert.deepEqual(await f.send(data), ['client']);
