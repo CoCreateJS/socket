@@ -180,10 +180,10 @@ export class SocketServer extends EventEmitter {
         const on = Number(this.deferConfig.memory?.on);
         const off = Number(this.deferConfig.memory?.off);
         const max = Number(data.memory?.max);
-        const min = Number(data.memory?.min);
         if (!Number.isFinite(on) || !Number.isFinite(off) || off < 0 || off >= on || on > 100) return;
-        if (!this.isDeferActive && Number.isFinite(max) && max >= on) this.isDeferActive = true;
-        else if (this.isDeferActive && Number.isFinite(min) && min <= off) this.isDeferActive = false;
+        if (!Number.isFinite(max)) return;
+        if (!this.isDeferActive && max >= on) this.isDeferActive = true;
+        else if (this.isDeferActive && max <= off) this.isDeferActive = false;
     }
 
     deferMessage(socket, data) {
