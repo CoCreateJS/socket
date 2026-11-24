@@ -87,7 +87,7 @@ The socket server sends to one connected socket for each selected `clientId`. If
 
 ## Browser-context delivery
 
-Outgoing messages waiting for a socket connection are kept in the client's in-memory `messageQueue` Map and are sent after the server confirms the connection. They are not persisted, so a page reload discards them. Incoming messages relayed to other browser contexts are stored separately in the `localSocketMessages` array of the shared `system` IndexedDB database. The client writes the relay record ID and organization ID to the `localSocketMessage` local-storage key, allowing other contexts to retrieve the payload without being constrained by local-storage value limits.
+Outgoing messages waiting for a socket connection are kept in the client's in-memory `messageQueue` Map and are sent after the server confirms the connection. They are not persisted, so a page reload discards them. Incoming messages relayed to other browser contexts are stored in Socket's own `CoCreateSocket` IndexedDB database, in the `localSocketMessages` object store. The client writes the relay record ID and organization ID to the `localSocketMessage` local-storage key, allowing other contexts to retrieve the payload without being constrained by local-storage value limits. Socket uses the browser's IndexedDB API directly for this small relay store; it does not depend on the CoCreate IndexedDB storage adapter.
 
 The native `storage` event fires in the other same-origin contexts, not in the context that performed the write. The receiving contexts read the IndexedDB record and fire their local listeners. Each new relay also removes records older than five seconds.
 

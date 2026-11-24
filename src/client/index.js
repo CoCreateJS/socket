@@ -45,11 +45,6 @@ function getBrowserLocation() {
     return window.location;
 }
 
-
-function getIndexeddb() {
-    return isBrowser ? window.CoCreate?.indexeddb : null;
-}
-
 let webSocketClass = null;
 async function getWebSocketClass() {
     if (webSocketClass) return webSocketClass;
@@ -864,22 +859,17 @@ const CoCreateSocketClient = {
     },
 
     async broadcastLocalMessage(message) {
-        const storage = getIndexeddb();
-        if (!storage) return;
+        if (!isBrowser || !window.indexedDB) return;
 
         const _id = ObjectId().toString();
         const organization_id = message.organization_id ||
             await this.organization_id();
 
-        await storage.send({
-            method: "object.create",
-            database: "system",
-            array: "localSocketMessages",
-            object: {
-                _id,
-                message
-            },
-            organization_id
+        await storeLocalSocketMessage({
+            _id,
+            organization_id,
+            message,
+            createdAt: Date.now()
         });
 
         config.set(
@@ -887,38 +877,103 @@ const CoCreateSocketClient = {
             JSON.stringify({ _id, organization_id })
         );
 
-        storage.send({
-            method: "object.delete",
-            database: "system",
-            array: "localSocketMessages",
-            filter: {
-                query: {
-                    "created.on": {
-                        $lte: new Date(Date.now() - 5000).toISOString()
-                    }
-                }
-            },
-            organization_id
-        }).catch((error) => {
+        pruneLocalSocketMessages(Date.now() - 5000).catch((error) => {
             console.error("Failed to clean up local socket messages", error);
         });
     },
 
     async receiveLocalMessage(reference) {
-        const storage = getIndexeddb();
-        if (!storage || !reference?._id || !reference.organization_id) return;
+        if (!isBrowser || !window.indexedDB || !reference?._id || !reference.organization_id) return;
 
-        const data = await storage.send({
-            method: "object.read",
-            database: "system",
-            array: "localSocketMessages",
-            object: { _id: reference._id },
-            organization_id: reference.organization_id
-        });
-        const message = data?.object?.[0]?.message;
-        if (message) this.sendLocalMessage(message);
+        const record = await readLocalSocketMessage(reference._id);
+        if (record?.organization_id === reference.organization_id && record.message) {
+            this.sendLocalMessage(record.message);
+        }
     }
 };
+
+const localSocketDatabaseName = "CoCreateSocket";
+const localSocketStoreName = "localSocketMessages";
+let localSocketDatabasePromise;
+
+function openLocalSocketDatabase() {
+    if (!isBrowser || !window.indexedDB) return Promise.resolve(null);
+    if (localSocketDatabasePromise) return localSocketDatabasePromise;
+
+    localSocketDatabasePromise = new Promise((resolve, reject) => {
+        const request = window.indexedDB.open(localSocketDatabaseName, 1);
+        request.onupgradeneeded = () => {
+            const database = request.result;
+            if (!database.objectStoreNames.contains(localSocketStoreName)) {
+                database.createObjectStore(localSocketStoreName, { keyPath: "_id" });
+            }
+        };
+        request.onsuccess = () => {
+            const database = request.result;
+            database.onversionchange = () => {
+                database.close();
+                localSocketDatabasePromise = undefined;
+            };
+            resolve(database);
+        };
+        request.onerror = () => reject(request.error);
+    }).catch(error => {
+        localSocketDatabasePromise = undefined;
+        throw error;
+    });
+
+    return localSocketDatabasePromise;
+}
+
+async function runLocalSocketTransaction(mode, operation, unavailableResult) {
+    const database = await openLocalSocketDatabase();
+    if (!database) return unavailableResult;
+
+    return await new Promise((resolve, reject) => {
+        const transaction = database.transaction(localSocketStoreName, mode);
+        let result;
+
+        try {
+            operation(transaction.objectStore(localSocketStoreName), value => {
+                result = value;
+            });
+        } catch (error) {
+            transaction.abort();
+            reject(error);
+            return;
+        }
+
+        transaction.oncomplete = () => resolve(result);
+        transaction.onerror = () => reject(transaction.error);
+        transaction.onabort = () => reject(transaction.error || new Error("Local socket message transaction was aborted."));
+    });
+}
+
+async function storeLocalSocketMessage(record) {
+    return runLocalSocketTransaction("readwrite", (store, setResult) => {
+        store.put(record);
+        setResult(true);
+    }, false);
+}
+
+async function readLocalSocketMessage(id) {
+    return runLocalSocketTransaction("readonly", (store, setResult) => {
+        const request = store.get(id);
+        request.onsuccess = () => setResult(request.result);
+    });
+}
+
+async function pruneLocalSocketMessages(before) {
+    return runLocalSocketTransaction("readwrite", store => {
+        const request = store.openCursor();
+        request.onsuccess = () => {
+            const cursor = request.result;
+            if (!cursor) return;
+            if (cursor.value.createdAt <= before) cursor.delete();
+            cursor.continue();
+        };
+    });
+}
 
 clientInitialization = CoCreateSocketClient.init();
 
