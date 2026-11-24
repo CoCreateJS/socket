@@ -22,7 +22,7 @@ async function fixture(t) {
     server.workers.awareness = new Map();
     const requests = [];
     server.send = async payload => payload;
-    const db = createDB(server, { directory });
+    const db = await createDB(server, { directory });
     const socket = new SocketServer(server);
     server.socket = socket;
     const messages = new Map();
