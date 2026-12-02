@@ -68,6 +68,7 @@ function isApplicationMessage(data) {
 
 let organizationPromise = null;
 let clientInitialization = Promise.resolve();
+let resolvedHostScope = { storage: undefined, database: undefined };
 
 async function getOrganization() {
     let organization_id = config.get("organization_id");
@@ -75,20 +76,34 @@ async function getOrganization() {
         config.delete("organization_id");
         organization_id = null;
     }
-    if (organization_id) return organization_id;
-
     if (!isBrowser) {
+        if (organization_id) return organization_id;
         organization_id = process.env.ORGANIZATION_ID || "";
         if (organization_id) config.set("organization_id", organization_id);
         return organization_id;
     }
 
-    const response = await fetch("/offline.html").catch(() => null);
-    organization_id = response?.headers.get("organization");
     if (organization_id) {
-        config.set("organization_id", organization_id);
+        resolvedHostScope = {
+            storage: config.get("storage"),
+            database: config.get("database")
+        };
         return organization_id;
     }
+
+    const response = await fetch("/offline.html").catch(() => null);
+    const resolvedOrganizationId = response?.headers.get("organization");
+    resolvedHostScope = {
+        storage: response?.headers.get("storage"),
+        database: response?.headers.get("database")
+    };
+    if (resolvedOrganizationId) {
+        organization_id = resolvedOrganizationId;
+        config.set("storage", resolvedHostScope.storage);
+        config.set("database", resolvedHostScope.database);
+        config.set("organization_id", organization_id);
+    }
+    if (organization_id) return organization_id;
 
     const prompted = await config.prompt({
         organization_id: {
@@ -193,6 +208,12 @@ const CoCreateSocketClient = {
             organizationPromise ||
             (organizationPromise = getOrganization())
         );
+    },
+    get storage() {
+        return resolvedHostScope.storage;
+    },
+    get database() {
+        return resolvedHostScope.database;
     },
 
     async init() {
@@ -892,7 +913,7 @@ const CoCreateSocketClient = {
     }
 };
 
-const localSocketDatabaseName = "CoCreateSocket";
+const localSocketDatabaseName = "system";
 const localSocketStoreName = "localSocketMessages";
 let localSocketDatabasePromise;
 
@@ -901,20 +922,36 @@ function openLocalSocketDatabase() {
     if (localSocketDatabasePromise) return localSocketDatabasePromise;
 
     localSocketDatabasePromise = new Promise((resolve, reject) => {
-        const request = window.indexedDB.open(localSocketDatabaseName, 1);
-        request.onupgradeneeded = () => {
-            const database = request.result;
-            if (!database.objectStoreNames.contains(localSocketStoreName)) {
-                database.createObjectStore(localSocketStoreName, { keyPath: "_id" });
-            }
-        };
-        request.onsuccess = () => {
-            const database = request.result;
+        const setVersionChange = database => {
             database.onversionchange = () => {
                 database.close();
                 localSocketDatabasePromise = undefined;
             };
-            resolve(database);
+        };
+        const request = window.indexedDB.open(localSocketDatabaseName);
+        request.onsuccess = () => {
+            const database = request.result;
+            if (database.objectStoreNames.contains(localSocketStoreName)) {
+                setVersionChange(database);
+                resolve(database);
+                return;
+            }
+
+            const version = database.version + 1;
+            database.close();
+            const upgradeRequest = window.indexedDB.open(localSocketDatabaseName, version);
+            upgradeRequest.onupgradeneeded = () => {
+                const upgradedDatabase = upgradeRequest.result;
+                if (!upgradedDatabase.objectStoreNames.contains(localSocketStoreName)) {
+                    upgradedDatabase.createObjectStore(localSocketStoreName, { keyPath: "_id" });
+                }
+            };
+            upgradeRequest.onsuccess = () => {
+                const upgradedDatabase = upgradeRequest.result;
+                setVersionChange(upgradedDatabase);
+                resolve(upgradedDatabase);
+            };
+            upgradeRequest.onerror = () => reject(upgradeRequest.error);
         };
         request.onerror = () => reject(request.error);
     }).catch(error => {
