@@ -18,7 +18,7 @@ function fixture() {
         usage: { send: data => usage.push(data) }, send() {},
         emit: (...args) => manager.emit(...args),
         api: { send: data => manager.emit('api', data) },
-        crud: { send: data => manager.emit(data.method, data) }
+        db: { execute: async data => { manager.emit(data.method, data); return { ...data, success: true }; } }
     };
     function socket(id, clientId = 'client', failure) {
         const socket = {
@@ -172,6 +172,34 @@ test('incoming cursor dispatch enters server.send instead of raw socket delivery
     assert.deepEqual(routed, [data]);
 });
 
+test('Socket dispatch preserves DB methods through authorization and delivery', async () => {
+    const f = fixture();
+    const socket = f.socket('requester');
+    const checked = [], requests = [];
+    f.manager.authorize = {
+        check: async data => { checked.push(data.method); return true; }
+    };
+    f.manager.server.db.execute = async (request, options) => {
+        assert.deepEqual(options, { send: true });
+        requests.push(request);
+        await f.manager.send({ ...request, success: true, awareness: ['record'], object: [{ uuid: 'record' }] });
+    };
+
+    await f.manager.Message(socket, {
+        method: 'db.object.read', uuid: 'request-id', object: { uuid: 'record' }
+    });
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].method, 'db.object.read');
+    assert.deepEqual(checked, ['db.object.read', 'db.object.read']);
+    assert.equal(socket.lastMessage.method, 'db.object.read');
+    assert.equal(socket.lastMessage.uuid, 'request-id');
+    assert.equal(socket.lastMessage.object[0].uuid, 'record');
+
+    await f.manager.Message(socket, { method: 'object.read', uuid: 'legacy-id' });
+    assert.equal(requests.length, 1);
+    assert.equal(socket.lastMessage.uuid, 'request-id');
+});
+
 test('incoming messages replace client-supplied identity with accepted socket values', async () => {
     const f = fixture();
     const socket = f.socket('trusted-socket', 'trusted-client');
@@ -191,8 +219,7 @@ test('incoming messages replace client-supplied identity with accepted socket va
         clientId: 'forged-client',
         organization_id: 'forged-org',
         host: 'forged.example',
-        socket: { user_id: 'forged-socket-user', id: 'forged-socket' },
-        replyOrganizationId: 'forged-org'
+        socket: { user_id: 'forged-socket-user', id: 'forged-socket' }
     };
 
     await f.manager.Message(socket, data);
@@ -202,7 +229,6 @@ test('incoming messages replace client-supplied identity with accepted socket va
     assert.equal(received[0].data.socketId, 'trusted-socket');
     assert.equal(received[0].data.clientId, 'trusted-client');
     assert.equal(received[0].data.organization_id, 'org');
-    assert.equal(received[0].data.replyOrganizationId, 'org');
     assert.equal(received[0].data.host, 'trusted.example');
     assert.deepEqual(received[0].data.socket, { user_id: 'forged-socket-user', id: 'forged-socket' });
     assert.equal(received[1].routed, data);
@@ -235,7 +261,7 @@ test('activity records terminate their own logging flow', async () => {
     const f = fixture();
     const activities = [];
     const pending = [];
-    f.manager.on('object.create', request => {
+    f.manager.on('db.object.create', request => {
         activities.push(request);
         // Bound a regression instead of allowing it to recurse indefinitely.
         if (activities.length < 3) pending.push(f.manager.send({ ...request, object: [{ _id: 'activity' }] }));
@@ -248,24 +274,21 @@ test('activity records terminate their own logging flow', async () => {
     assert.equal(activities.length, 1, 'Activity writes do not generate more activity writes');
 });
 
-test('storage authorization fallback preserves the trusted tenant reply scope', async () => {
+test('missing external storage keeps the request tenant-scoped and does not retry on the platform', async () => {
     const f = fixture();
     const socket = f.socket('socket');
-    f.manager.authorize = { check: async data => data.organization_id === 'org' ? { serverStorage: false } : true };
+    const checked = [];
+    f.manager.authorize = { check: async data => {
+        checked.push({ organization_id: data.organization_id, database: data.database });
+        return { serverStorage: false };
+    } };
     let received;
-    f.manager.on('object.read', data => { received = data; });
-    const previous = process.env.organization_id;
-    process.env.organization_id = 'platform';
-    try {
-        await f.manager.Message(socket, {
-            method: 'object.read', array: 'files', replyOrganizationId: 'forged-org'
-        });
-        assert.equal(received.organization_id, 'platform');
-        assert.equal(received.database, 'platform');
-        assert.equal(received.replyOrganizationId, 'org');
-        assert.equal(received.socketId, 'socket');
-    } finally {
-        if (previous === undefined) delete process.env.organization_id;
-        else process.env.organization_id = previous;
-    }
+    f.manager.on('db.object.read', data => { received = data; });
+    await f.manager.Message(socket, {
+        method: 'db.object.read', array: 'files'
+    });
+    assert.equal(received.organization_id, 'org');
+    assert.equal(received.database, undefined);
+    assert.equal('replyOrganizationId' in received, false);
+    assert.deepEqual(checked, [{ organization_id: 'org', database: undefined }]);
 });

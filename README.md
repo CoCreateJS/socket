@@ -98,9 +98,7 @@ Initialize the socket class with a CoCreate server instance. The server supplies
 ```js
 import { SocketServer } from "@cocreate/socket";
 
-server.socket = await SocketServer.init(server);
-server.socket.on('api', server.api.send);
-server.socket.on('workflow', server.workflow.run);
+server.socket = new SocketServer(server);
 ```
 
 The first WebSocket URL path segment is the `organization_id`. Connection options can be supplied as query parameters or as an encoded JSON WebSocket protocol value. Socket-client supplies `socketId`, `clientId`, client information, user information, and an authentication token.
@@ -168,7 +166,7 @@ For each selected client, the server attempts its connected sockets in order and
 
 When authentication is configured, the connection token is decoded and a successfully authenticated socket receives `socket.user_id`. When authorization is configured, incoming messages are checked before dispatch and outgoing messages are checked once per selected client before a socket write is attempted.
 
-Incoming messages receive trusted `user_id`, `socketId`, `clientId`, `organization_id`, and `host` values from the connection. A `socket` payload field has no transport meaning and is preserved as ordinary application data. Authorization receives the authenticated user separately. `replyOrganizationId` is also stamped by the server so CRUD can restore the connection's reply scope when authorization redirects an operation to platform storage; it is removed from outgoing socket messages.
+Incoming messages receive trusted `user_id`, `socketId`, `clientId`, `organization_id`, and `host` values from the connection. A `socket` payload field has no transport meaning and is preserved as ordinary application data. Authorization receives the authenticated user separately. Requests remain scoped to the connection's organization; a storage authorization failure does not redirect the request to platform storage.
 
 Activity writes use `log: false`, and records in `activities` do not generate further activity records.
 
