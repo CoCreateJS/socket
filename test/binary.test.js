@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import Config from '@cocreate/config';
 import { encode, decode, encodeSegments } from '@cocreate/coson';
 import { SegmentReceiver, createFrames } from '@cocreate/utils/segments';
-import { getSocketFrameSize, sendSocketSegments } from '../src/transport.js';
+import { clearSocketSegments, getSocketFrameSize, sendSocketSegments } from '../src/transport.js';
 import { SocketServer } from '../src/server/index.js';
 
 test('binary serialization preserves nested application values and binary types', () => {
@@ -39,9 +39,9 @@ test('socket payloads send a readable JSON message when they have no binary sect
 test('socket chunk size uses the shared config in KiB and rejects invalid values', t => {
     let value = '128';
     t.mock.method(Config, 'get', key => key === 'socket.chunkSize' ? value : null);
-    assert.equal(getSocketFrameSize(), 128 * 1024);
+    assert.equal(getSocketFrameSize(Config.get('socket.chunkSize')), 128 * 1024);
     value = 15;
-    assert.throws(() => getSocketFrameSize(), /socket.chunkSize/);
+    assert.throws(() => getSocketFrameSize(Config.get('socket.chunkSize')), /socket.chunkSize/);
 });
 
 test('socket chunk frames reassemble multiple interleaved transfers', () => {
@@ -112,7 +112,7 @@ test('Socket Server reassembles and preserves operators and binary sections', as
         forwarded = decode(encode(forwarded, { operators: false }), { operators: false });
     }
     assert.deepEqual(forwarded, received[0]);
-    socket.segmentReceiver.clear();
+    clearSocketSegments(socket);
 });
 
 test('CoSON native mode reconstructs supported extended types', () => {

@@ -25,9 +25,8 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { URL } from 'node:url';
 import Config from '@cocreate/config';
 import { addAwareness, clearAwareness, getAwareness, removeAwareness } from '@cocreate/utils/awareness';
-import { SegmentReceiver } from '@cocreate/utils/segments';
 import { encodeSegments, decode, decodeSegments } from '@cocreate/coson';
-import { sendSocketSegments, receiveSocketSegment, releaseSocketSegments, clearSocketSegments } from '../transport.js';
+import { getSocketFrameSize, sendSocketSegments, receiveSocketSegment, releaseSocketSegments, clearSocketSegments } from '../transport.js';
 
 const defaultSocketConfig = { defer: { memory: { on: 85, off: 80 }, duration: 3000 } };
 const socketProtocolMethods = new Set(['connect', 'disconnect', 'defer', 'heartbeat', 'ping', 'pong']);
@@ -321,7 +320,6 @@ export class SocketServer extends EventEmitter {
 
     onWebSocket(socket) {
         const self = this;
-        socket.segmentReceiver = new SegmentReceiver();
 
         socket.isAlive = true;
         socket.on("pong", () => {
@@ -1069,7 +1067,9 @@ export class SocketServer extends EventEmitter {
     async _safeSend(socket, payload, options = { operators: false }) {
         try {
             if (socket && socket.readyState === WebSocket.OPEN) {
-                return await sendSocketSegments(socket, encodeSegments(payload, options));
+                return await sendSocketSegments(socket, encodeSegments(payload, options), {
+                    frameSize: getSocketFrameSize(Config.get('socket.chunkSize'))
+                });
             }
         } catch (err) {
             console.error("[@cocreate/socket] Error safely writing to socket:", err);

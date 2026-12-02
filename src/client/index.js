@@ -23,10 +23,9 @@
  */
 
 import { ObjectId, uid, uuid, getClientInfo } from "@cocreate/utils";
-import { SegmentReceiver } from "@cocreate/utils/segments";
 import { encodeSegments, decode, decodeSegments } from "@cocreate/coson";
 import config from "@cocreate/config";
-import { sendSocketSegments, receiveSocketSegment, releaseSocketSegments, clearSocketSegments } from "../transport.js";
+import { getSocketFrameSize, sendSocketSegments, receiveSocketSegment, releaseSocketSegments, clearSocketSegments } from "../transport.js";
 
 const isBrowser = typeof window !== "undefined";
 
@@ -291,7 +290,6 @@ const CoCreateSocketClient = {
                 const WebSocketClass = await getWebSocketClass();
                 socket = new WebSocketClass(url, opt);
                 socket.binaryType = "arraybuffer";
-                socket.segmentReceiver = new SegmentReceiver();
                 socket.id = options.socketId;
                 socket.connected = false;
                 socket.clientId = this.clientId;
@@ -560,7 +558,9 @@ const CoCreateSocketClient = {
             )) return false;
 
             delete data.status;
-            await sendSocketSegments(socket, encodeSegments(data, { operators: true }));
+            await sendSocketSegments(socket, encodeSegments(data, { operators: true }), {
+                frameSize: getSocketFrameSize(config.get('socket.chunkSize'))
+            });
             data.status = "sent";
             sent = true;
         }
