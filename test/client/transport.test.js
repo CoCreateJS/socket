@@ -70,7 +70,7 @@ for (const denied of [false, true]) {
             });
         });
         const pending = SocketClient.send({
-            method: 'object.read', host, organization_id,
+            method: 'db.object.read', host, organization_id,
             array: 'socket_test', broadcast: false
         });
         const response = await pending;

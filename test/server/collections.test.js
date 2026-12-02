@@ -84,7 +84,7 @@ test('organization deletion closes all its sockets and emits one disconnect', t 
 
 test('send delegates to the existing delivery implementation', t => {
     const f = fixture(t);
-    const payload = { organization_id: 'org', method: 'object.read' };
+    const payload = { organization_id: 'org', method: 'db.object.read' };
     const result = Promise.resolve('sent');
     const options = { operators: false };
     t.mock.method(f.manager, 'send', (data, passedOptions) => {

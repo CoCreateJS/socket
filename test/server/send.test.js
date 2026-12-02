@@ -42,7 +42,7 @@ function fixture() {
     async function send(extra = {}) {
         let notification;
         manager.once('notification', (data) => { notification = data; });
-        await manager.send({ method: 'object.read', organization_id: 'org', ...extra });
+        await manager.send({ method: 'db.object.read', organization_id: 'org', ...extra });
         return notification.sent;
     }
     return { manager, attempts, usage, clients, socket, send };
@@ -79,7 +79,7 @@ test('awareness delivery includes the origin and uses other tabs as fallback', a
     f.socket('registered', 'other-client');
     f.socket('unrelated', 'unrelated-client');
     f.manager.setAwareness(f.manager.sockets.get('registered'), ['updates']);
-    assert.deepEqual(await f.send({ method: 'object.update', socketId: origin.id, awareness: ['updates'] }), ['other-client', 'client']);
+    assert.deepEqual(await f.send({ method: 'db.object.update', socketId: origin.id, awareness: ['updates'] }), ['other-client', 'client']);
     assert.deepEqual(f.attempts, ['registered', 'origin', 'fallback']);
 });
 
@@ -88,7 +88,7 @@ test('awareness ordering cannot select an older tab before the origin', async ()
     f.socket('older');
     const origin = f.socket('origin');
     f.manager.setAwareness(origin, ['updates']);
-    await f.send({ method: 'object.update', socketId: origin.id, awareness: ['updates'] });
+    await f.send({ method: 'db.object.update', socketId: origin.id, awareness: ['updates'] });
     assert.deepEqual(f.attempts, ['origin']);
 });
 
@@ -154,7 +154,7 @@ test('socket send is local-only, resolves undefined, and preserves the routing e
         write(payload, callback);
     };
     f.manager.server.send = () => assert.fail('Socket transport must never call server.send');
-    const data = { method: 'object.read', organization_id: 'org', clientId: 'client',
+    const data = { method: 'db.object.read', organization_id: 'org', clientId: 'client',
         filter: { query: { _id: { $eq: '$user_id' } } } };
     assert.equal(await f.manager.send(data), undefined);
     assert.deepEqual(data.filter.query, { _id: { $eq: '$user_id' } });
@@ -195,7 +195,7 @@ test('Socket dispatch preserves DB methods through authorization and delivery', 
     assert.equal(socket.lastMessage.uuid, 'request-id');
     assert.equal(socket.lastMessage.object[0].uuid, 'record');
 
-    await f.manager.Message(socket, { method: 'object.read', uuid: 'legacy-id' });
+    await f.manager.Message(socket, { method: 'db.object.read', uuid: 'legacy-id' });
     assert.equal(requests.length, 1);
     assert.equal(socket.lastMessage.uuid, 'request-id');
 });
@@ -266,11 +266,11 @@ test('activity records terminate their own logging flow', async () => {
         // Bound a regression instead of allowing it to recurse indefinitely.
         if (activities.length < 3) pending.push(f.manager.send({ ...request, object: [{ _id: 'activity' }] }));
     });
-    await f.manager.send({ method: 'object.create', array: 'users', organization_id: 'org', object: [{ _id: 'user' }] });
+    await f.manager.send({ method: 'db.object.create', array: 'users', organization_id: 'org', object: [{ _id: 'user' }] });
     await Promise.all(pending);
     assert.equal(activities.length, 1);
     assert.equal(activities[0].log, false);
-    await f.manager.send({ method: 'object.create', array: 'activities', organization_id: 'org', object: [{ _id: 'manual-activity' }] });
+    await f.manager.send({ method: 'db.object.create', array: 'activities', organization_id: 'org', object: [{ _id: 'manual-activity' }] });
     assert.equal(activities.length, 1, 'Activity writes do not generate more activity writes');
 });
 
