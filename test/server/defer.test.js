@@ -17,7 +17,7 @@ test('server defers app messages at the configured memory threshold and resumes 
     const responseReceiver = {};
     const socket = {
         readyState: 1,
-        organization_id: 'org',
+        organizationId: 'org',
         send(data, _options, callback) {
             responses.push(data);
             callback?.();

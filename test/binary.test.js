@@ -83,7 +83,7 @@ test('Socket Server reassembles and preserves operators and binary sections', as
     manager.server = { usage: { send() {} } };
     const received = [];
     manager.Message = async (_socket, data) => received.push(data);
-    const socket = { organization_id: 'org' };
+    const socket = { organizationId: 'org' };
     const transport = { readyState: 1, bufferedAmount: 0, send(data, _options, callback) {
         manager.onMessage(socket, data, typeof data !== 'string').then(() => callback(), callback);
     } };

@@ -51,7 +51,7 @@ class ClientSockets extends Collection {
     }
     add(socket) {
         if (socket.clientId !== this.clientId ||
-            (this.organizationId !== undefined && socket.organization_id !== this.organizationId)) {
+            (this.organizationId !== undefined && socket.organizationId !== this.organizationId)) {
             throw new Error('Socket does not belong to this client');
         }
         return this.root.add(socket);
@@ -75,7 +75,7 @@ class Clients extends Collection {
         });
     }
     add(socket) {
-        if (this.organizationId !== undefined && socket.organization_id !== this.organizationId) {
+        if (this.organizationId !== undefined && socket.organizationId !== this.organizationId) {
             throw new Error('Socket does not belong to this organization');
         }
         this.root.add(socket);
@@ -102,7 +102,7 @@ class Organizations extends Collection {
     }
     add(socket) {
         this.root.add(socket);
-        return this.get(socket.organization_id);
+        return this.get(socket.organizationId);
     }
     set(id, updates) { update(this.root.manager.organizations.get(id), updates, ['status', 'organizationBalance']); }
     delete(id) { this.root.manager.destroyOrganizations(id); }
@@ -110,7 +110,7 @@ class Organizations extends Collection {
 
 /**
  * Public socket collection. Add accepts an authenticated socket with id,
- * clientId and organization_id; delete closes its transport and cleans indexes.
+ * clientId and organizationId; delete closes its transport and cleans indexes.
  * Client and organization add methods accept the same socket and return their record.
  */
 export default class Sockets extends Collection {
@@ -121,8 +121,8 @@ export default class Sockets extends Collection {
         this.organizations = new Organizations(this);
     }
     add(socket) {
-        if (!socket?.id || !socket.clientId || !socket.organization_id) {
-            throw new TypeError('Socket requires id, clientId and organization_id');
+        if (!socket?.id || !socket.clientId || !socket.organizationId) {
+            throw new TypeError('Socket requires id, clientId and organizationId');
         }
         const existing = this.get(socket.id);
         if (existing === socket) return socket;
@@ -132,7 +132,7 @@ export default class Sockets extends Collection {
     }
     set(id, updates) {
         update(this.get(id), updates, ['clientInfo'], [
-            'id', 'clientId', 'organization_id', 'user_id',
+            'id', 'clientId', 'organizationId', 'userId',
             'bypassDeleteCascade', 'expires', 'isAlive', 'readyState',
             'host', 'origin', 'pathname', 'socketUrl'
         ]);

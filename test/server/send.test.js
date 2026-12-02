@@ -22,7 +22,7 @@ function fixture() {
     };
     function socket(id, clientId = 'client', failure) {
         const socket = {
-            id, clientId, organization_id: 'org', readyState: 1,
+            id, clientId, organizationId: 'org', readyState: 1,
             send(payload, callback) {
                 attempts.push(id);
                 if (failure === 'throw') throw new Error('write failed');
@@ -42,7 +42,7 @@ function fixture() {
     async function send(extra = {}) {
         let notification;
         manager.once('notification', (data) => { notification = data; });
-        await manager.send({ method: 'db.object.read', organization_id: 'org', ...extra });
+        await manager.send({ method: 'db.object.read', organizationId: 'org', ...extra });
         return notification.sent;
     }
     return { manager, attempts, usage, clients, socket, send };
@@ -115,7 +115,7 @@ test('socket payload data is preserved without participating in recipient select
     let delivered;
     const write = origin.send;
     origin.send = (payload, callback) => { write(payload, callback); delivered = origin.lastMessage; };
-    const socket = { id: 'other', organization_id: 'another-org', purpose: 'application data' };
+    const socket = { id: 'other', organizationId: 'another-org', purpose: 'application data' };
     await f.send({ socketId: 'origin', socket });
     assert.deepEqual(f.attempts, ['origin']);
     assert.deepEqual(delivered.socket, socket);
@@ -154,10 +154,10 @@ test('socket send is local-only, resolves undefined, and preserves the routing e
         write(payload, callback);
     };
     f.manager.server.send = () => assert.fail('Socket transport must never call server.send');
-    const data = { method: 'db.object.read', organization_id: 'org', clientId: 'client',
-        filter: { query: { _id: { $eq: '$user_id' } } } };
+    const data = { method: 'db.object.read', organizationId: 'org', clientId: 'client',
+        filter: { query: { _id: { $eq: '$userId' } } } };
     assert.equal(await f.manager.send(data), undefined);
-    assert.deepEqual(data.filter.query, { _id: { $eq: '$user_id' } });
+    assert.deepEqual(data.filter.query, { _id: { $eq: '$userId' } });
     assert.deepEqual(f.attempts, ['one']);
 });
 
@@ -167,7 +167,7 @@ test('incoming cursor dispatch enters server.send instead of raw socket delivery
     const routed = [];
     f.manager.server.send = data => routed.push(data);
     f.manager.send = () => assert.fail('Incoming component messages must enter server.send');
-    const data = { method: 'cursor', organization_id: 'org' };
+    const data = { method: 'cursor', organizationId: 'org' };
     await f.manager.Message(socket, data);
     assert.deepEqual(routed, [data]);
 });
@@ -203,7 +203,7 @@ test('Socket dispatch preserves DB methods through authorization and delivery', 
 test('incoming messages replace client-supplied identity with accepted socket values', async () => {
     const f = fixture();
     const socket = f.socket('trusted-socket', 'trusted-client');
-    Object.assign(socket, { user_id: 'trusted-user', host: 'trusted.example' });
+    Object.assign(socket, { userId: 'trusted-user', host: 'trusted.example' });
     const received = [];
     f.manager.authorize = {
         check: async (data, userId) => {
@@ -214,23 +214,23 @@ test('incoming messages replace client-supplied identity with accepted socket va
     f.manager.on('api', data => received.push({ routed: data }));
     const data = {
         api: 'example',
-        user_id: 'forged-user',
+        userId: 'forged-user',
         socketId: 'forged-socket',
         clientId: 'forged-client',
-        organization_id: 'forged-org',
+        organizationId: 'forged-org',
         host: 'forged.example',
-        socket: { user_id: 'forged-socket-user', id: 'forged-socket' }
+        socket: { userId: 'forged-socket-user', id: 'forged-socket' }
     };
 
     await f.manager.Message(socket, data);
 
     assert.equal(received[0].userId, 'trusted-user');
-    assert.equal(received[0].data.user_id, 'trusted-user');
+    assert.equal(received[0].data.userId, 'trusted-user');
     assert.equal(received[0].data.socketId, 'trusted-socket');
     assert.equal(received[0].data.clientId, 'trusted-client');
-    assert.equal(received[0].data.organization_id, 'org');
+    assert.equal(received[0].data.organizationId, 'org');
     assert.equal(received[0].data.host, 'trusted.example');
-    assert.deepEqual(received[0].data.socket, { user_id: 'forged-socket-user', id: 'forged-socket' });
+    assert.deepEqual(received[0].data.socket, { userId: 'forged-socket-user', id: 'forged-socket' });
     assert.equal(received[1].routed, data);
     assert.equal(received[1].routed.socket, data.socket);
 });
@@ -246,15 +246,15 @@ test('incoming unauthenticated messages cannot retain a supplied user ID', async
         }
     };
     f.manager.on('api', data => received.push({ routed: data }));
-    const data = { api: 'example', user_id: 'forged-user' };
+    const data = { api: 'example', userId: 'forged-user' };
 
     await f.manager.Message(socket, data);
 
     assert.equal(received[0].userId, undefined);
-    assert.equal('user_id' in received[0].data, false);
+    assert.equal('userId' in received[0].data, false);
     assert.equal(received[0].data.socketId, 'anonymous-socket');
     assert.equal(received[0].data.clientId, 'anonymous-client');
-    assert.equal(received[0].data.organization_id, 'org');
+    assert.equal(received[0].data.organizationId, 'org');
 });
 
 test('activity records terminate their own logging flow', async () => {
@@ -266,11 +266,11 @@ test('activity records terminate their own logging flow', async () => {
         // Bound a regression instead of allowing it to recurse indefinitely.
         if (activities.length < 3) pending.push(f.manager.send({ ...request, object: [{ _id: 'activity' }] }));
     });
-    await f.manager.send({ method: 'db.object.create', array: 'users', organization_id: 'org', object: [{ _id: 'user' }] });
+    await f.manager.send({ method: 'db.object.create', array: 'users', organizationId: 'org', object: [{ _id: 'user' }] });
     await Promise.all(pending);
     assert.equal(activities.length, 1);
     assert.equal(activities[0].log, false);
-    await f.manager.send({ method: 'db.object.create', array: 'activities', organization_id: 'org', object: [{ _id: 'manual-activity' }] });
+    await f.manager.send({ method: 'db.object.create', array: 'activities', organizationId: 'org', object: [{ _id: 'manual-activity' }] });
     assert.equal(activities.length, 1, 'Activity writes do not generate more activity writes');
 });
 
@@ -279,7 +279,7 @@ test('missing external storage keeps the request tenant-scoped and does not retr
     const socket = f.socket('socket');
     const checked = [];
     f.manager.authorize = { check: async data => {
-        checked.push({ organization_id: data.organization_id, database: data.database });
+        checked.push({ organizationId: data.organizationId, database: data.database });
         return { serverStorage: false };
     } };
     let received;
@@ -287,8 +287,8 @@ test('missing external storage keeps the request tenant-scoped and does not retr
     await f.manager.Message(socket, {
         method: 'db.object.read', array: 'files'
     });
-    assert.equal(received.organization_id, 'org');
+    assert.equal(received.organizationId, 'org');
     assert.equal(received.database, undefined);
     assert.equal('replyOrganizationId' in received, false);
-    assert.deepEqual(checked, [{ organization_id: 'org', database: undefined }]);
+    assert.deepEqual(checked, [{ organizationId: 'org', database: undefined }]);
 });

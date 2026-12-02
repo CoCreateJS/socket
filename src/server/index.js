@@ -77,7 +77,7 @@ export class SocketServer extends EventEmitter {
         this.authenticate = server.authenticate;
         this.authorize = server.authorize;
 
-        Config.prompt({ organization_id: { prompt: "Enter your organization_id: " } });
+        Config.prompt({ organizationId: { prompt: "Enter your organizationId: " } });
 
         this.wss = new WebSocketServer({ noServer: true });
 
@@ -162,10 +162,10 @@ export class SocketServer extends EventEmitter {
         const socketConfig = mergeConfig({}, defaultSocketConfig);
         const systemConfig = await Config.get('socket');
         if (systemConfig) mergeConfig(socketConfig, systemConfig);
-        if (server.organization_id) {
+        if (server.organizationId) {
             const databaseConfig = await Config.query({
                 type: 'socket',
-                organization_id: server.organization_id,
+                organizationId: server.organizationId,
                 server: server.host,
                 cluster: server.cluster_id,
                 worker: server.workerId
@@ -208,22 +208,22 @@ export class SocketServer extends EventEmitter {
 
         // .filter(Boolean) removes empty strings, protecting against trailing slashes!
         const paths = parsedUrl.pathname.split("/").filter(Boolean);
-        // Grab the FIRST segment as the organization_id (e.g., /org_123/namespace/room -> org_123)
-        const organization_id = paths[0];
+        // Grab the FIRST segment as the organizationId (e.g., /org_123/namespace/room -> org_123)
+        const organizationId = paths[0];
 
         this.wss.handleUpgrade(request, socket, head, async function (socket) {
-            if (organization_id) {
-                let organization = self.organizations.get(organization_id);
-                let organizationBalance = self.organizationBalances.get(organization_id);
+            if (organizationId) {
+                let organization = self.organizations.get(organizationId);
+                let organizationBalance = self.organizationBalances.get(organizationId);
                 if (self.server?.tls?.checkOrganizationAccess) {
                     const access = await self.server.tls.checkOrganizationAccess(host);
-                    if (access.organization_id === organization_id) {
+                    if (access.organizationId === organizationId) {
                         if (access.allowed === false) {
                             organizationBalance = false;
-                            self.organizationBalances.set(organization_id, false);
+                            self.organizationBalances.set(organizationId, false);
                         } else {
                             organizationBalance = true;
-                            self.organizationBalances.delete(organization_id);
+                            self.organizationBalances.delete(organizationId);
                         }
                     }
                 }
@@ -257,7 +257,7 @@ export class SocketServer extends EventEmitter {
                     console.error("[@cocreate/socket] Error parsing socket options:", err);
                 }
 
-                socket.organization_id = organization_id;
+                socket.organizationId = organizationId;
                 socket.id = options.socketId;
                 socket.clientId = options.clientId || socket.id;
                 socket.clientInfo = options.clientInfo;
@@ -280,10 +280,10 @@ export class SocketServer extends EventEmitter {
                 ) {
                     const authService = self.authenticate;
                     if (authService) {
-                        const { user_id, expires } =
+                        const { userId, expires } =
                             await authService.decodeToken(
                                 options.token,
-                                organization_id,
+                                organizationId,
                                 options.clientId,
                                 socket.host
                             );
@@ -291,14 +291,14 @@ export class SocketServer extends EventEmitter {
                             socket,
                             method: "userStatus",
                             host: socket.host,
-                            user_id: options.user_id,
+                            userId: options.userId,
                             clientId: options.clientId,
                             userStatus: "off",
-                            organization_id
+                            organizationId
                         };
-                        if (user_id) {
-                            options.user_id = user_id;
-                            socket.user_id = user_id;
+                        if (userId) {
+                            options.userId = userId;
+                            socket.userId = userId;
                             socket.expires = expires;
                             userStatus.userStatus = "on";
                             self.server.emit("notification.user", socket);
@@ -312,7 +312,7 @@ export class SocketServer extends EventEmitter {
             } else {
                 self._safeSend(socket, {
                     method: "Access Denied",
-                    error: "An organization_id is required"
+                    error: "An organizationId is required"
                 });
             }
         });
@@ -355,30 +355,30 @@ export class SocketServer extends EventEmitter {
     }
 
     add(socket) {
-        let organization_id = socket.organization_id;
+        let organizationId = socket.organizationId;
 
-        let organization = this.organizations.get(organization_id);
+        let organization = this.organizations.get(organizationId);
         const firstConnection = !organization || !organization.isRegistered;
         if (!organization) {
             organization = {
                 status: true,
                 isRegistered: true,
-                organizationBalance: this.organizationBalances.get(organization_id),
+                organizationBalance: this.organizationBalances.get(organizationId),
                 clients: new Map(),
                 debounce: null
             };
 
-            this.organizations.set(organization_id, organization);
+            this.organizations.set(organizationId, organization);
 
             void this.server.db?.execute({
                 method: "db.object.update",
                 host: socket.host,
                 array: "organizations",
                 object: {
-                    uuid: organization_id,
+                    uuid: organizationId,
                     ["$addToSet.activeHost"]: socket.socketUrl
                 },
-                organization_id
+                organizationId
             });
 
         } else {
@@ -401,24 +401,24 @@ export class SocketServer extends EventEmitter {
         organization.clients.get(socket.clientId).set(socket.id, socket);
 
         if (firstConnection) {
-            process.emit('orgConnected', organization_id, { organization_id, workerId: this.workerId });
+            process.emit('orgConnected', organizationId, { organizationId, workerId: this.workerId });
         }
 
-        if (socket.user_id) {
+        if (socket.userId) {
             this.server.emit("userStatus", {
                 socket,
                 host: socket.host,
-                user_id: socket.user_id,
+                userId: socket.userId,
                 clientId: socket.clientId,
                 userStatus: "on",
-                organization_id
+                organizationId
             });
 
-            let userSession = this.users.get(socket.user_id);
+            let userSession = this.users.get(socket.userId);
 
             if (!userSession) {
                 userSession = { sockets: new Map(), debounce: null };
-                this.users.set(socket.user_id, userSession);
+                this.users.set(socket.userId, userSession);
             } else {
                 clearTimeout(userSession.debounce);
             }
@@ -427,14 +427,14 @@ export class SocketServer extends EventEmitter {
     }
 
     setAwareness(socket, references) {
-        if (!socket?.organization_id || !socket?.clientId || this.sockets.get(socket.id) !== socket) return;
-        addAwareness(this.awareness, socket.organization_id, references, socket.clientId);
+        if (!socket?.organizationId || !socket?.clientId || this.sockets.get(socket.id) !== socket) return;
+        addAwareness(this.awareness, socket.organizationId, references, socket.clientId);
     }
 
     registerAwareness(data) {
         if (!Array.isArray(data.awareness) || data.success === false || data.error) return;
         const socket = this.sockets.get(data.socketId);
-        if (!socket || socket.organization_id !== data.organization_id || socket.clientId !== data.clientId) return;
+        if (!socket || socket.organizationId !== data.organizationId || socket.clientId !== data.clientId) return;
         if (data.serverId && data.serverId !== this.serverId) return;
         if (data.workerId != null && this.workerId != null && String(data.workerId) !== String(this.workerId)) return;
         this.setAwareness(socket, data.awareness);
@@ -442,16 +442,16 @@ export class SocketServer extends EventEmitter {
 
     getAwarenessClients(data) {
         const clients = new Map();
-        const organization = this.organizations.get(data.organization_id);
+        const organization = this.organizations.get(data.organizationId);
         const origin = (!data.serverId || data.serverId === this.serverId) &&
             (data.workerId == null || this.workerId == null || String(data.workerId) === String(this.workerId)) &&
             this.sockets.get(data.socketId);
         const clientIds = /\.(create|update|delete)$/.test(data.method)
-            ? getAwareness(this.awareness, data.organization_id, data.awareness) : new Set();
-        if (origin && origin.organization_id === data.organization_id) clientIds.add(origin.clientId);
+            ? getAwareness(this.awareness, data.organizationId, data.awareness) : new Set();
+        if (origin && origin.organizationId === data.organizationId) clientIds.add(origin.clientId);
         for (const clientId of clientIds) {
             const sockets = [...organization?.clients?.get(clientId)?.values() ?? []];
-            if (origin?.organization_id === data.organization_id && origin.clientId === clientId) {
+            if (origin?.organizationId === data.organizationId && origin.clientId === clientId) {
                 clients.set(clientId, [origin, ...sockets.filter(socket => socket !== origin)]);
             } else if (sockets.length) clients.set(clientId, sockets);
         }
@@ -464,7 +464,7 @@ export class SocketServer extends EventEmitter {
             if (data.broadcast === "false") data.broadcast = false;
 
             const clients = new Map();
-            const organization = this.organizations.get(data.organization_id);
+            const organization = this.organizations.get(data.organizationId);
             const clientsMap = organization?.clients || new Map();
             const clientIds = Array.isArray(data.clientId)
                 ? data.clientId
@@ -472,7 +472,7 @@ export class SocketServer extends EventEmitter {
                     ? [data.clientId]
                     : [];
             const socketById = this.sockets.get(data.socketId);
-            const origin = socketById?.organization_id === data.organization_id
+            const origin = socketById?.organizationId === data.organizationId
                 ? socketById
                 : undefined;
             const addClient = (clientId, clientSocketsMap, originatingSocket) => {
@@ -526,11 +526,11 @@ export class SocketServer extends EventEmitter {
     }
 
     delete(socket) {
-        const organization_id = socket.organization_id;
+        const organizationId = socket.organizationId;
         const clientId = socket.clientId;
         const socketId = socket.id;
 
-        const organization = this.organizations.get(organization_id);
+        const organization = this.organizations.get(organizationId);
         if (organization && organization.clients) {
             const clientSocketsMap = organization.clients.get(clientId);
 
@@ -539,7 +539,7 @@ export class SocketServer extends EventEmitter {
 
                 if (clientSocketsMap.size === 0) {
                     organization.clients.delete(clientId);
-                    removeAwareness(this.awareness, organization_id, clientId);
+                    removeAwareness(this.awareness, organizationId, clientId);
                 }
 
                 if (organization.clients.size === 0) {
@@ -548,10 +548,10 @@ export class SocketServer extends EventEmitter {
                         host: socket.host,
                         array: "organizations",
                         object: {
-                            uuid: organization_id,
+                            uuid: organizationId,
                             ["$pull.activeHost"]: socket.socketUrl
                         },
-                        organization_id
+                        organizationId
                     });
 
                     // We implement a resilient 60-second grace period (instead of 10 seconds)
@@ -559,14 +559,14 @@ export class SocketServer extends EventEmitter {
                     clearTimeout(organization.debounce);
 
                     organization.debounce = setTimeout(() => {
-                        const currentOrg = this.organizations.get(organization_id);
+                        const currentOrg = this.organizations.get(organizationId);
                         if (currentOrg && currentOrg.clients.size === 0) {
                             currentOrg.isRegistered = false;
 
-                            this.organizations.delete(organization_id);
+                            this.organizations.delete(organizationId);
 
                             // Dispatched locally: Cascades teardown across databases, schedulers, and metrics.
-                            this.emitOrganizationDisconnected(organization_id, {
+                            this.emitOrganizationDisconnected(organizationId, {
                                 reason: 'idle'
                             });
                         }
@@ -585,22 +585,22 @@ export class SocketServer extends EventEmitter {
 
         this.sockets.delete(socketId);
 
-        if (socket.user_id) {
-            const userSession = this.users.get(socket.user_id);
+        if (socket.userId) {
+            const userSession = this.users.get(socket.userId);
             if (userSession) {
                 userSession.sockets.delete(socketId);
 
                 if (userSession.sockets.size === 0) {
                     clearTimeout(userSession.debounce);
                     userSession.debounce = setTimeout(() => {
-                        this.users.delete(socket.user_id);
+                        this.users.delete(socket.userId);
                         this.server.emit("userStatus", {
                             socket,
-                            user_id: socket.user_id,
+                            userId: socket.userId,
                             host: socket.host,
                             clientId: socket.clientId,
                             userStatus: "off",
-                            organization_id
+                            organizationId
                         });
                     }, 10000);
                 }
@@ -627,7 +627,7 @@ export class SocketServer extends EventEmitter {
             if (details.propagate && typeof this.server?.send === 'function') {
                 const distributedEvent = {
                     method: 'organization.evicted',
-                    organization_id: orgId,
+                    organizationId: orgId,
                     reason: details.reason || 'evicted',
                     organizationBalance: details.organizationBalance,
                     balance: details.balance,
@@ -685,13 +685,13 @@ export class SocketServer extends EventEmitter {
                 }
 
                 // Clean up user sessions
-                if (socket.user_id) {
-                    const userSession = this.users.get(socket.user_id);
+                if (socket.userId) {
+                    const userSession = this.users.get(socket.userId);
                     if (userSession) {
                         userSession.sockets.delete(socket.id);
                         if (userSession.sockets.size === 0) {
                             clearTimeout(userSession.debounce);
-                            this.users.delete(socket.user_id);
+                            this.users.delete(socket.userId);
                         }
                     }
                 }
@@ -707,33 +707,33 @@ export class SocketServer extends EventEmitter {
         }
     }
 
-    emitOrganizationDisconnected(organization_id, details = {}) {
+    emitOrganizationDisconnected(organizationId, details = {}) {
         const event = {
-            organization_id,
+            organizationId,
             reason: details.reason || 'evicted',
             ...details,
             workerId: this.workerId
         };
 
-        process.emit('orgDisconnected', organization_id, event);
+        process.emit('orgDisconnected', organizationId, event);
     }
 
     setOrganizationBalance(data = {}, options = {}) {
-        const organization_id = data.organization_id;
+        const organizationId = data.organizationId;
         const numericBalance = Number(data.balance);
         const organizationBalance = typeof data.organizationBalance === 'boolean'
             ? data.organizationBalance
             : Number.isFinite(numericBalance)
                 ? numericBalance > 0
                 : undefined;
-        if (!organization_id || typeof organizationBalance !== 'boolean') return;
+        if (!organizationId || typeof organizationBalance !== 'boolean') return;
 
         if (organizationBalance === false) {
-            this.organizationBalances.set(organization_id, false);
+            this.organizationBalances.set(organizationId, false);
         } else {
-            this.organizationBalances.delete(organization_id);
+            this.organizationBalances.delete(organizationId);
         }
-        const organization = this.organizations.get(organization_id);
+        const organization = this.organizations.get(organizationId);
         if (organization) {
             organization.organizationBalance = organizationBalance;
             organization.balance = data.balance;
@@ -743,7 +743,7 @@ export class SocketServer extends EventEmitter {
         }
 
         if (organizationBalance === false) {
-            this.destroyOrganizations(organization_id, {
+            this.destroyOrganizations(organizationId, {
                 reason: 'balance',
                 organizationBalance: false,
                 balance: data.balance,
@@ -753,21 +753,21 @@ export class SocketServer extends EventEmitter {
         } else if (options.propagate === true && typeof this.server?.send === 'function') {
             Promise.resolve(this.server.send({
                 method: 'organization.balance',
-                organization_id,
+                organizationId,
                 organizationBalance: true,
                 balance: data.balance,
                 currency: data.currency
             })).catch(error => {
                 console.error(
-                    `[@cocreate/socket] Failed to propagate balance for ${organization_id}:`,
+                    `[@cocreate/socket] Failed to propagate balance for ${organizationId}:`,
                     error
                 );
             });
         }
     }
 
-    getOrganizationBalance(organization_id) {
-        return this.organizationBalances.get(organization_id);
+    getOrganizationBalance(organizationId) {
+        return this.organizationBalances.get(organizationId);
     }
 
     /**
@@ -803,7 +803,7 @@ export class SocketServer extends EventEmitter {
             }
 
             this.server.usage.send({
-                organization_id: socket.organization_id,
+                organizationId: socket.organizationId,
                 type: "ingress",
                 payload: complete.legacy || complete.json,
                 bytes: complete.legacy?.byteLength ?? (complete.json.length + complete.binaries.reduce((size, binary) => size + binary.byteLength, 0))
@@ -822,15 +822,15 @@ export class SocketServer extends EventEmitter {
 
     async Message(socket, data) {
         try {
-            const organization_id = socket.organization_id;
+            const organizationId = socket.organizationId;
 
 
             // Connection identity and scope are authoritative; never accept per-message overrides.
-            if (socket.user_id) data.user_id = socket.user_id;
-            else delete data.user_id;
+            if (socket.userId) data.userId = socket.userId;
+            else delete data.userId;
             data.socketId = socket.id;
             data.clientId = socket.clientId;
-            data.organization_id = organization_id;
+            data.organizationId = organizationId;
             data.host = socket.host;
             delete data.worker;
             delete data.workerId;
@@ -840,7 +840,7 @@ export class SocketServer extends EventEmitter {
             delete data.clusterId;
             delete data.awareness;
 
-            const organization = this.organizations.get(organization_id);
+            const organization = this.organizations.get(organizationId);
             if (organization && organization.organizationBalance == false) {
                 data.organizationBalance = false;
                 data.error = organization.error;
@@ -848,20 +848,20 @@ export class SocketServer extends EventEmitter {
             }
 
             if (
-                socket.user_id &&
+                socket.userId &&
                 socket.expires &&
                 new Date(new Date().toISOString()).getTime() >= socket.expires
             ) {
                 await this.server.send({
                     method: "updateUserStatus",
-                    user_id: socket.user_id,
+                    userId: socket.userId,
                     host: socket.host,
                     clientId: data.clientId,
                     userStatus: "off",
                     socketId: data.socketId,
-                    organization_id
+                    organizationId
                 });
-                socket.user_id = socket.expires = null;
+                socket.userId = socket.expires = null;
                 return;
             }
 
@@ -880,7 +880,7 @@ export class SocketServer extends EventEmitter {
 
                 const authorized = await authorizeService.check(
                     data,
-                    socket.user_id
+                    socket.userId
                 );
                 let errors = {};
                 if (authorized === false) {
@@ -945,7 +945,7 @@ export class SocketServer extends EventEmitter {
             ) {
                 this.setOrganizationBalance(data, { propagate: false });
             } else {
-                this.destroyOrganizations(data.organization_id, {
+                this.destroyOrganizations(data.organizationId, {
                     reason: data.reason || 'evicted',
                     propagate: false
                 });
@@ -978,8 +978,8 @@ export class SocketServer extends EventEmitter {
         ) {
             let logPayload = {
                 method: data.method,
-                organization_id: data.organization_id,
-                user_id: data.user_id,
+                organizationId: data.organizationId,
+                userId: data.userId,
                 timestamp: new Date().toISOString()
             };
 
@@ -1004,7 +1004,7 @@ export class SocketServer extends EventEmitter {
                 array: "activities",
                 log: false,
                 object: logPayload,
-                organization_id: data.organization_id
+                organizationId: data.organizationId
             });
         }
 
@@ -1016,7 +1016,7 @@ export class SocketServer extends EventEmitter {
         if (Array.isArray(data.awareness)) cleanData.broadcastClient = true;
 
         for (const key of ['uuid', '_id']) {
-            if (cleanData.filter?.query?.[key]?.$eq === '$user_id') delete cleanData.filter.query[key];
+            if (cleanData.filter?.query?.[key]?.$eq === '$userId') delete cleanData.filter.query[key];
         }
 
         for (const [clientId, sockets] of clients) {
@@ -1028,7 +1028,7 @@ export class SocketServer extends EventEmitter {
             if (this.authorize) {
                 const authResult = await this.authorize.check(
                     cleanData,
-                    sessionSocket.user_id
+                    sessionSocket.userId
                 );
 
                 if (authResult === false) {
@@ -1039,7 +1039,7 @@ export class SocketServer extends EventEmitter {
                     finalDataObj = { ...authResult.authorized };
 
                     for (const key of ['uuid', '_id']) {
-                        if (finalDataObj.filter?.query?.[key]?.$eq === '$user_id') delete finalDataObj.filter.query[key];
+                        if (finalDataObj.filter?.query?.[key]?.$eq === '$userId') delete finalDataObj.filter.query[key];
                     }
 
                 }
@@ -1051,7 +1051,7 @@ export class SocketServer extends EventEmitter {
 
                 sent.push(clientId);
                 this.server.usage.send({
-                    organization_id: recipientSocket.organization_id,
+                    organizationId: recipientSocket.organizationId,
                     type: "egress",
                     payload: finalDataObj,
                     bytes

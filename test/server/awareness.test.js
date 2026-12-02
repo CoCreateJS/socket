@@ -11,8 +11,8 @@ import { decodeSegments } from '@cocreate/coson';
 import { getAwareness } from '@cocreate/utils/awareness';
 import { receiveSocketSegment, releaseSocketSegments } from '../../src/transport.js';
 
-const organization_id = '000000000000000000000001';
-const scope = { organization_id, storage: 'production', database: 'app', array: 'items' };
+const organizationId = '000000000000000000000001';
+const scope = { organizationId, storage: 'production', database: 'app', array: 'items' };
 async function fixture(t) {
     t.mock.method(Config, 'prompt', async () => ({}));
     const previous = new Map(['socket.destroyAll', 'socket.destroyOrgs', 'organization.balance'].map(event => [event, process.listeners(event)]));
@@ -27,9 +27,9 @@ async function fixture(t) {
     server.socket = socket;
     const messages = new Map();
     const clients = new Map();
-    socket.organizations.set(organization_id, { clients });
+    socket.organizations.set(organizationId, { clients });
     function client(id) {
-        const connection = { id: `${id}-socket`, clientId: id, organization_id, host: 'localhost', readyState: 1,
+        const connection = { id: `${id}-socket`, clientId: id, organizationId, host: 'localhost', readyState: 1,
             send(payload, callback) {
                 const complete = receiveSocketSegment(connection, payload, typeof payload !== 'string');
                 if (complete) {
@@ -68,10 +68,10 @@ test('CRUD awareness references index clients and route matching changes', async
     f.client('unused');
     await f.socket.Message(a, { method: 'db.object.read', object: { _id: first._id } });
     const reference = f.messages.get('a')[0].awareness[0];
-    assert.deepEqual([...getAwareness(f.socket.awareness, organization_id, [reference])], ['a']);
+    assert.deepEqual([...getAwareness(f.socket.awareness, organizationId, [reference])], ['a']);
     await f.socket.Message(b, { method: 'db.object.read', object: { _id: first._id } });
     await f.socket.Message(c, { method: 'db.object.read', object: { _id: second._id } });
-    assert.deepEqual([...getAwareness(f.socket.awareness, organization_id, [reference])], ['a', 'b']);
+    assert.deepEqual([...getAwareness(f.socket.awareness, organizationId, [reference])], ['a', 'b']);
     assert.equal(f.messages.get('a').length, 1, 'another read returns only to its requester');
     f.clear();
     await f.socket.Message(a, { method: 'db.object.update', object: { _id: first._id, $inc: { value: 2 } } });
@@ -85,11 +85,11 @@ test('CRUD awareness references index clients and route matching changes', async
 
 test('empty filtered reads register the branch for future matching creates', async t => {
     const f = await fixture(t);
-    await f.db.send({ organization_id, storage: 'production', database: 'app', method: 'db.array.create', array: { name: 'items' } });
+    await f.db.send({ organizationId, storage: 'production', database: 'app', method: 'db.array.create', array: { name: 'items' } });
     const a = f.client('a'), b = f.client('b'), c = f.client('c');
     await f.socket.Message(b, { method: 'db.object.read', filter: { query: { value: 5 } } });
     await f.socket.Message(c, { method: 'db.object.read', filter: { query: { value: 5 } } });
-    b.user_id = 'allowed'; c.user_id = 'denied';
+    b.userId = 'allowed'; c.userId = 'denied';
     f.socket.authorize = { check: async (_, user) => user === 'denied' ? false : true };
     f.clear();
     await f.socket.Message(a, { method: 'db.object.create', object: { value: 5 } });
@@ -106,7 +106,7 @@ test('clients cannot forge awareness references or choose a worker', async t => 
     assert.equal(f.requests[0].worker, undefined);
     assert.equal(f.requests[0].workerId, undefined);
     assert.equal(f.requests[0].awareness, undefined);
-    assert.equal(getAwareness(f.socket.awareness, organization_id, ['forged-reference']).size, 0);
+    assert.equal(getAwareness(f.socket.awareness, organizationId, ['forged-reference']).size, 0);
     assert.equal(f.messages.get('a')[0].success, true);
 });
 

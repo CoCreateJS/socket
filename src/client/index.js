@@ -71,24 +71,24 @@ let clientInitialization = Promise.resolve();
 let resolvedHostScope = { storage: undefined, database: undefined };
 
 async function getOrganization() {
-    let organization_id = config.get("organization_id");
-    if (organization_id === "canceled") {
-        config.delete("organization_id");
-        organization_id = null;
+    let organizationId = config.get("organizationId");
+    if (organizationId === "canceled") {
+        config.delete("organizationId");
+        organizationId = null;
     }
     if (!isBrowser) {
-        if (organization_id) return organization_id;
-        organization_id = process.env.ORGANIZATION_ID || "";
-        if (organization_id) config.set("organization_id", organization_id);
-        return organization_id;
+        if (organizationId) return organizationId;
+        organizationId = process.env.ORGANIZATION_ID || "";
+        if (organizationId) config.set("organizationId", organizationId);
+        return organizationId;
     }
 
-    if (organization_id) {
+    if (organizationId) {
         resolvedHostScope = {
             storage: config.get("storage"),
             database: config.get("database")
         };
-        return organization_id;
+        return organizationId;
     }
 
     const response = await fetch("/offline.html").catch(() => null);
@@ -98,20 +98,20 @@ async function getOrganization() {
         database: response?.headers.get("database")
     };
     if (resolvedOrganizationId) {
-        organization_id = resolvedOrganizationId;
+        organizationId = resolvedOrganizationId;
         config.set("storage", resolvedHostScope.storage);
         config.set("database", resolvedHostScope.database);
-        config.set("organization_id", organization_id);
+        config.set("organizationId", organizationId);
     }
-    if (organization_id) return organization_id;
+    if (organizationId) return organizationId;
 
     const prompted = await config.prompt({
-        organization_id: {
+        organizationId: {
             prompt: "Enter your organization ID, or leave blank to create one:",
             parse: value => value || ObjectId().toString()
         }
     });
-    return prompted.organization_id;
+    return prompted.organizationId;
 }
 
 const CoCreateSocketClient = {
@@ -203,7 +203,7 @@ const CoCreateSocketClient = {
  * @environment client
  * @environment server
  */
-    organization_id: async () => {
+    organizationId: async () => {
         return (
             organizationPromise ||
             (organizationPromise = getOrganization())
@@ -297,7 +297,7 @@ const CoCreateSocketClient = {
                     socketId,
                     clientId: this.clientId,
                     clientInfo: this.clientInfo,
-                    user_id: data.user_id || this.user_id,
+                    userId: data.userId || this.userId,
                     token: token || ""
                 };
 
@@ -315,10 +315,10 @@ const CoCreateSocketClient = {
                 socket.connected = false;
                 socket.clientId = this.clientId;
                 socket.frameId = this.frameId;
-                socket.organization_id =
-                    data.organization_id ||
-                    (await this.organization_id());
-                socket.user_id = data.user_id || this.user_id;
+                socket.organizationId =
+                    data.organizationId ||
+                    (await this.organizationId());
+                socket.userId = data.userId || this.userId;
                 socket.host = data.host || this.host;
                 socket.key = url;
 
@@ -526,13 +526,13 @@ const CoCreateSocketClient = {
         if (!data.timeStamp)
             data.timeStamp = new Date().toISOString();
 
-        if (!data.organization_id)
-            data.organization_id = await this.organization_id();
+        if (!data.organizationId)
+            data.organizationId = await this.organizationId();
 
         if (!data.apikey && this.apikey) data.apikey = this.apikey;
 
-        if (!data.user_id && this.user_id)
-            data.user_id = this.user_id;
+        if (!data.userId && this.userId)
+            data.userId = this.userId;
 
         if (!data.uuid) data.uuid = uuid();
 
@@ -821,7 +821,7 @@ const CoCreateSocketClient = {
         let balancer = data.balancer || config.get("balancer"); // Strictly resolved via isomorphic configuration
 
         if (typeof host === "string" && host) {
-            const organizationId = data.organization_id || (await this.organization_id()) || "";
+            const organizationId = data.organizationId || (await this.organizationId()) || "";
             host = host.split(",");
             for (let i = 0; i < host.length; i++) {
                 host[i] = host[i].trim();
@@ -849,7 +849,7 @@ const CoCreateSocketClient = {
             }
         } else if (isBrowser) {
             const newhost = getBrowserLocation().host;
-            const organizationId = data.organization_id || (await this.organization_id()) || "";
+            const organizationId = data.organizationId || (await this.organizationId()) || "";
             url = `${protocol}://${newhost}/${organizationId}`;
             urls.push(url);
         } else {
@@ -883,19 +883,19 @@ const CoCreateSocketClient = {
         if (!isBrowser || !window.indexedDB) return;
 
         const _id = ObjectId().toString();
-        const organization_id = message.organization_id ||
-            await this.organization_id();
+        const organizationId = message.organizationId ||
+            await this.organizationId();
 
         await storeLocalSocketMessage({
             _id,
-            organization_id,
+            organizationId,
             message,
             createdAt: Date.now()
         });
 
         config.set(
             "localSocketMessage",
-            JSON.stringify({ _id, organization_id })
+            JSON.stringify({ _id, organizationId })
         );
 
         pruneLocalSocketMessages(Date.now() - 5000).catch((error) => {
@@ -904,10 +904,10 @@ const CoCreateSocketClient = {
     },
 
     async receiveLocalMessage(reference) {
-        if (!isBrowser || !window.indexedDB || !reference?._id || !reference.organization_id) return;
+        if (!isBrowser || !window.indexedDB || !reference?._id || !reference.organizationId) return;
 
         const record = await readLocalSocketMessage(reference._id);
-        if (record?.organization_id === reference.organization_id && record.message) {
+        if (record?.organizationId === reference.organizationId && record.message) {
             this.sendLocalMessage(record.message);
         }
     }

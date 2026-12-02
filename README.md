@@ -62,7 +62,7 @@ const response = await SocketClient.send({
 });
 ```
 
-The socket client automatically supplies connection metadata including `clientId`, `frameId`, `socketId`, `organization_id`, `uuid`, and `timeStamp`.
+The socket client automatically supplies connection metadata including `clientId`, `frameId`, `socketId`, `organizationId`, `uuid`, and `timeStamp`.
 
 ## Binary transport
 
@@ -101,12 +101,12 @@ import { SocketServer } from "@cocreate/socket";
 server.socket = new SocketServer(server);
 ```
 
-The first WebSocket URL path segment is the `organization_id`. Connection options can be supplied as query parameters or as an encoded JSON WebSocket protocol value. Socket-client supplies `socketId`, `clientId`, client information, user information, and an authentication token.
+The first WebSocket URL path segment is the `organizationId`. Connection options can be supplied as query parameters or as an encoded JSON WebSocket protocol value. Socket-client supplies `socketId`, `clientId`, client information, user information, and an authentication token.
 
 The server groups each connection as:
 
 ```text
-organization_id -> clientId -> socketId -> WebSocket
+organizationId -> clientId -> socketId -> WebSocket
 ```
 
 - `clientId` identifies a browser client and may have multiple connected sockets.
@@ -137,7 +137,7 @@ Messages are JSON objects and must contain `method`. The same envelope is passed
 {
     method: "notification",
     message: "The workspace was updated",
-    organization_id: "ORGANIZATION_ID",
+    organizationId: "ORGANIZATION_ID",
     clientId: "CLIENT_ID",
     broadcast: false
 }
@@ -164,9 +164,9 @@ For each selected client, the server attempts its connected sockets in order and
 
 ## Authorization
 
-When authentication is configured, the connection token is decoded and a successfully authenticated socket receives `socket.user_id`. When authorization is configured, incoming messages are checked before dispatch and outgoing messages are checked once per selected client before a socket write is attempted.
+When authentication is configured, the connection token is decoded and a successfully authenticated socket receives `socket.userId`. When authorization is configured, incoming messages are checked before dispatch and outgoing messages are checked once per selected client before a socket write is attempted.
 
-Incoming messages receive trusted `user_id`, `socketId`, `clientId`, `organization_id`, and `host` values from the connection. A `socket` payload field has no transport meaning and is preserved as ordinary application data. Authorization receives the authenticated user separately. Requests remain scoped to the connection's organization; a storage authorization failure does not redirect the request to platform storage.
+Incoming messages receive trusted `userId`, `socketId`, `clientId`, `organizationId`, and `host` values from the connection. A `socket` payload field has no transport meaning and is preserved as ordinary application data. Authorization receives the authenticated user separately. Requests remain scoped to the connection's organization; a storage authorization failure does not redirect the request to platform storage.
 
 Activity writes use `log: false`, and records in `activities` do not generate further activity records.
 

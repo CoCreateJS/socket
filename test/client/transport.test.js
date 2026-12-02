@@ -32,8 +32,8 @@ for (const denied of [false, true]) {
         const server = new WebSocketServer({ port: 0, host: '127.0.0.1' });
         await new Promise(resolve => server.once('listening', resolve));
         const host = `ws://127.0.0.1:${server.address().port}`;
-        const organization_id = `client-test-${denied}`;
-        const url = `${host}/${organization_id}`;
+        const organizationId = `client-test-${denied}`;
+        const url = `${host}/${organizationId}`;
         t.after(async () => {
             const socket = SocketClient.get(url);
             if (socket) {
@@ -52,7 +52,7 @@ for (const denied of [false, true]) {
             let ready = false;
             const timer = setTimeout(() => {
                 ready = true;
-                sendEncoded(socket, { method: 'connect', connectedKey: `/${organization_id}` }, { operators: false });
+                sendEncoded(socket, { method: 'connect', connectedKey: `/${organizationId}` }, { operators: false });
             }, 30);
             socket.on('close', () => clearTimeout(timer));
             const receiver = {};
@@ -70,7 +70,7 @@ for (const denied of [false, true]) {
             });
         });
         const pending = SocketClient.send({
-            method: 'db.object.read', host, organization_id,
+            method: 'db.object.read', host, organizationId,
             array: 'socket_test', broadcast: false
         });
         const response = await pending;
@@ -82,7 +82,7 @@ for (const denied of [false, true]) {
         assert.equal(response.uuid, requests[0].uuid);
         assert.equal(earlyRequests, 0);
         assert.equal(requests.length, 1);
-        assert.equal(requests[0].organization_id, organization_id);
+        assert.equal(requests[0].organizationId, organizationId);
         assert.equal(requests[0].clientId, SocketClient.clientId);
         assert.equal(requests[0].frameId, SocketClient.frameId);
         assert.equal(typeof requests[0].uuid, 'string');
@@ -96,8 +96,8 @@ test('client holds all app messages, retries one deferred request, then drains o
     const server = new WebSocketServer({ port: 0, host: '127.0.0.1' });
     await new Promise(resolve => server.once('listening', resolve));
     const host = `ws://127.0.0.1:${server.address().port}`;
-    const organization_id = 'client-defer-test';
-    const url = `${host}/${organization_id}`;
+    const organizationId = 'client-defer-test';
+    const url = `${host}/${organizationId}`;
     const requests = [];
     let firstDefers = 0;
     let firstDeferred;
@@ -121,7 +121,7 @@ test('client holds all app messages, retries one deferred request, then drains o
     });
 
     server.on('connection', socket => {
-        sendEncoded(socket, { method: 'connect', connectedKey: `/${organization_id}` }, { operators: false });
+        sendEncoded(socket, { method: 'connect', connectedKey: `/${organizationId}` }, { operators: false });
         const receiver = {};
         socket.on('message', async (frame, isBinary) => {
             const complete = receiveSocketSegment(receiver, frame, isBinary);
@@ -142,13 +142,13 @@ test('client holds all app messages, retries one deferred request, then drains o
         });
     });
 
-    const first = SocketClient.send({ method: 'first', host, organization_id });
+    const first = SocketClient.send({ method: 'first', host, organizationId });
     await firstDeferredPromise;
     for (let attempt = 0; attempt < 100 && !SocketClient.deferActive; attempt++)
         await new Promise(resolve => setTimeout(resolve, 1));
     assert.equal(SocketClient.deferActive, true);
 
-    const second = SocketClient.send({ method: 'second', host, organization_id });
+    const second = SocketClient.send({ method: 'second', host, organizationId });
     await new Promise(resolve => setTimeout(resolve, 10));
     assert.deepEqual(requests, ['first'], 'new application messages stay held during the defer window');
 

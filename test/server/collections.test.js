@@ -13,10 +13,10 @@ function fixture(t) {
         clients: new Map(), sockets: new Map(), users: new Map()
     });
     const sockets = new Sockets(manager);
-    function socket(id, clientId = 'client', organization_id = 'org') {
+    function socket(id, clientId = 'client', organizationId = 'org') {
         const socket = new EventEmitter();
         Object.assign(socket, {
-            id, clientId, organization_id, readyState: 1,
+            id, clientId, organizationId, readyState: 1,
             send() {}, close(code) { this.closeCode = code; this.emit('close'); },
             terminate() { this.emit('close'); }
         });
@@ -31,12 +31,12 @@ test('socket collection shares indexes, protects identity, and preserves metadat
     assert.equal(f.sockets.add(socket), socket);
     assert.equal(f.sockets.add(socket), socket);
     assert.equal(f.sockets.size, 1);
-    f.sockets.set('one', { label: 'first', id: 'wrong', clientId: 'wrong', user_id: 'wrong', close: null });
+    f.sockets.set('one', { label: 'first', id: 'wrong', clientId: 'wrong', userId: 'wrong', close: null });
     f.sockets.set('one', { label: 'second' });
     assert.equal(socket.label, 'second');
     assert.equal(socket.id, 'one');
     assert.equal(socket.clientId, 'client');
-    assert.equal(socket.user_id, undefined);
+    assert.equal(socket.userId, undefined);
     assert.equal(typeof socket.close, 'function');
     assert.equal(f.manager.sockets.get('one'), socket);
     assert.deepEqual([...f.sockets], [['one', socket]]);
@@ -84,7 +84,7 @@ test('organization deletion closes all its sockets and emits one disconnect', t 
 
 test('send delegates to the existing delivery implementation', t => {
     const f = fixture(t);
-    const payload = { organization_id: 'org', method: 'db.object.read' };
+    const payload = { organizationId: 'org', method: 'db.object.read' };
     const result = Promise.resolve('sent');
     const options = { operators: false };
     t.mock.method(f.manager, 'send', (data, passedOptions) => {
