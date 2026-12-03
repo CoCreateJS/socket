@@ -122,10 +122,10 @@ server.socket.get(socketId);             // Original WebSocket object.
 server.socket.clients.get(clientId);     // Map of that client's sockets.
 server.socket.organizations.get(organizationId);
 server.socket.send(envelope);
-server.socket.on('api', server.api.send);
 ```
 
 `server.socket.get(socketId)` returns a raw WebSocket. The socket instance owns the `sockets`, `clients`, `organizations`, and `users` indexes; for example, `server.socket.clients.get(clientId)` returns that client's socket map. The socket instance also exposes event-emitter methods and `send()`.
+Incoming envelopes with `execute: "api.<provider>"` dispatch directly to `server.api.send`; no API-specific socket listener is required.
 
 Client deletion closes its sockets using the normal organization disconnect grace period. Organization deletion immediately evicts its sockets and presence. Operations preserve the existing `orgConnected` and `orgDisconnected` event flow.
 

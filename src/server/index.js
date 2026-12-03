@@ -23,13 +23,12 @@
 import { EventEmitter } from 'node:events';
 import { WebSocket, WebSocketServer } from 'ws';
 import { URL } from 'node:url';
-import Config from '@cocreate/config';
 import { addAwareness, clearAwareness, getAwareness, removeAwareness } from '@cocreate/utils/awareness';
 import { encodeSegments, decode, decodeSegments } from '@cocreate/coson';
 import { getSocketFrameSize, sendSocketSegments, receiveSocketSegment, releaseSocketSegments, clearSocketSegments } from '../transport.js';
 
 const defaultSocketConfig = { defer: { memory: { on: 85, off: 80 }, duration: 3000 } };
-const socketProtocolMethods = new Set(['connect', 'disconnect', 'defer', 'heartbeat', 'ping', 'pong']);
+const socketProtocolExecutes = new Set(['connect', 'disconnect', 'defer', 'heartbeat', 'ping', 'pong', 'Access Denied']);
 
 function mergeConfig(target, source) {
     for (const [key, value] of Object.entries(source || {})) {
@@ -77,7 +76,7 @@ export class SocketServer extends EventEmitter {
         this.authenticate = server.authenticate;
         this.authorize = server.authorize;
 
-        Config.prompt({ organizationId: { prompt: "Enter your organizationId: " } });
+        server.config.prompt({ organizationId: { prompt: "Enter your organizationId: " } });
 
         this.wss = new WebSocketServer({ noServer: true });
 
@@ -160,16 +159,10 @@ export class SocketServer extends EventEmitter {
 
     static async init(server) {
         const socketConfig = mergeConfig({}, defaultSocketConfig);
-        const systemConfig = await Config.get('socket');
+        const systemConfig = await server.config.get('socket');
         if (systemConfig) mergeConfig(socketConfig, systemConfig);
         if (server.organizationId) {
-            const databaseConfig = await Config.query({
-                type: 'socket',
-                organizationId: server.organizationId,
-                server: server.host,
-                cluster: server.cluster_id,
-                worker: server.workerId
-            }, server.db);
+            const databaseConfig = await server.config.query('socket');
             if (databaseConfig) mergeConfig(socketConfig, databaseConfig);
         }
         return new SocketServer(server, socketConfig);
@@ -1066,7 +1059,7 @@ export class SocketServer extends EventEmitter {
         try {
             if (socket && socket.readyState === WebSocket.OPEN) {
                 return await sendSocketSegments(socket, encodeSegments(payload, options), {
-                    frameSize: getSocketFrameSize(Config.get('socket.chunkSize'))
+                    frameSize: getSocketFrameSize(this.server.config.get('socket.chunkSize'))
                 });
             }
         } catch (err) {

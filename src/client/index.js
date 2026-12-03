@@ -58,7 +58,7 @@ async function getWebSocketClass() {
 
 const socketsByUrl = new Map();
 const socketsById = new Map();
-const socketProtocolMethods = new Set(["connect", "disconnect", "defer", "heartbeat", "ping", "pong"]);
+const socketProtocolExecutes = new Set(["connect", "disconnect", "defer", "heartbeat", "ping", "pong", "Access Denied"]);
 const delay = 1000 + Math.floor(Math.random() * 3000);
 
 function isApplicationMessage(data) {

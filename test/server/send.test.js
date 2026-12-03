@@ -213,7 +213,7 @@ test('incoming messages replace client-supplied identity with accepted socket va
     };
     f.manager.on('api', data => received.push({ routed: data }));
     const data = {
-        api: 'example',
+        execute: 'api.example',
         userId: 'forged-user',
         socketId: 'forged-socket',
         clientId: 'forged-client',
@@ -246,7 +246,7 @@ test('incoming unauthenticated messages cannot retain a supplied user ID', async
         }
     };
     f.manager.on('api', data => received.push({ routed: data }));
-    const data = { api: 'example', userId: 'forged-user' };
+    const data = { execute: 'api.example', userId: 'forged-user' };
 
     await f.manager.Message(socket, data);
 
