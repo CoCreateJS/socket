@@ -52,7 +52,7 @@ for (const denied of [false, true]) {
             let ready = false;
             const timer = setTimeout(() => {
                 ready = true;
-                sendEncoded(socket, { method: 'connect', connectedKey: `/${organizationId}` }, { operators: false });
+                sendEncoded(socket, { execute: 'connect', connectedKey: `/${organizationId}` }, { operators: false });
             }, 30);
             socket.on('close', () => clearTimeout(timer));
             const receiver = {};
@@ -70,7 +70,7 @@ for (const denied of [false, true]) {
             });
         });
         const pending = SocketClient.send({
-            method: 'db.object.read', host, organizationId,
+            execute: 'db.object.read', host, organizationId,
             array: 'socket_test', broadcast: false
         });
         const response = await pending;
@@ -121,18 +121,18 @@ test('client holds all app messages, retries one deferred request, then drains o
     });
 
     server.on('connection', socket => {
-        sendEncoded(socket, { method: 'connect', connectedKey: `/${organizationId}` }, { operators: false });
+        sendEncoded(socket, { execute: 'connect', connectedKey: `/${organizationId}` }, { operators: false });
         const receiver = {};
         socket.on('message', async (frame, isBinary) => {
             const complete = receiveSocketSegment(receiver, frame, isBinary);
             if (!complete) return;
             const request = decodeSegments(complete, { operators: false });
             releaseSocketSegments(receiver, complete);
-            requests.push(request.method);
-            if (request.method === 'first' && firstDefers < 2) {
+            requests.push(request.execute);
+            if (request.execute === 'first' && firstDefers < 2) {
                 firstDefers++;
                 await sendEncoded(socket, {
-                    method: 'defer', uuid: request.uuid, duration: 100,
+                    execute: 'defer', uuid: request.uuid, duration: 100,
                     broadcastSender: false
                 }, { operators: false });
                 if (firstDefers === 1) firstDeferred();
@@ -142,13 +142,13 @@ test('client holds all app messages, retries one deferred request, then drains o
         });
     });
 
-    const first = SocketClient.send({ method: 'first', host, organizationId });
+    const first = SocketClient.send({ execute: 'first', host, organizationId });
     await firstDeferredPromise;
     for (let attempt = 0; attempt < 100 && !SocketClient.deferActive; attempt++)
         await new Promise(resolve => setTimeout(resolve, 1));
     assert.equal(SocketClient.deferActive, true);
 
-    const second = SocketClient.send({ method: 'second', host, organizationId });
+    const second = SocketClient.send({ execute: 'second', host, organizationId });
     await new Promise(resolve => setTimeout(resolve, 10));
     assert.deepEqual(requests, ['first'], 'new application messages stay held during the defer window');
 

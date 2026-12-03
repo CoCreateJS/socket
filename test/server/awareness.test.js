@@ -62,37 +62,37 @@ async function fixture(t) {
 
 test('CRUD awareness references index clients and route matching changes', async t => {
     const f = await fixture(t);
-    const created = await f.db.send({ ...scope, method: 'db.object.create', object: [{ value: 1 }, { value: 2 }] });
+    const created = await f.db.send({ ...scope, execute: 'db.object.create', object: [{ value: 1 }, { value: 2 }] });
     const [first, second] = created.object;
     const a = f.client('a'), b = f.client('b'), c = f.client('c');
     f.client('unused');
-    await f.socket.Message(a, { method: 'db.object.read', object: { _id: first._id } });
+    await f.socket.Message(a, { execute: 'db.object.read', object: { _id: first._id } });
     const reference = f.messages.get('a')[0].awareness[0];
     assert.deepEqual([...getAwareness(f.socket.awareness, organizationId, [reference])], ['a']);
-    await f.socket.Message(b, { method: 'db.object.read', object: { _id: first._id } });
-    await f.socket.Message(c, { method: 'db.object.read', object: { _id: second._id } });
+    await f.socket.Message(b, { execute: 'db.object.read', object: { _id: first._id } });
+    await f.socket.Message(c, { execute: 'db.object.read', object: { _id: second._id } });
     assert.deepEqual([...getAwareness(f.socket.awareness, organizationId, [reference])], ['a', 'b']);
     assert.equal(f.messages.get('a').length, 1, 'another read returns only to its requester');
     f.clear();
-    await f.socket.Message(a, { method: 'db.object.update', object: { _id: first._id, $inc: { value: 2 } } });
+    await f.socket.Message(a, { execute: 'db.object.update', object: { _id: first._id, $inc: { value: 2 } } });
     assert.equal(f.messages.get('a').length, 1);
     assert.equal(f.messages.get('b').length, 1);
     assert.equal(f.messages.get('c').length, 0);
     assert.equal(f.messages.get('unused').length, 0);
-    assert.equal(f.messages.get('b')[0].method, 'db.object.update');
+    assert.equal(f.messages.get('b')[0].execute, 'db.object.update');
     assert.equal(f.messages.get('b')[0].object[0].value, 3);
 });
 
 test('empty filtered reads register the branch for future matching creates', async t => {
     const f = await fixture(t);
-    await f.db.send({ organizationId, storage: 'production', database: 'app', method: 'db.array.create', array: { name: 'items' } });
+    await f.db.send({ organizationId, storage: 'production', database: 'app', execute: 'db.array.create', array: { name: 'items' } });
     const a = f.client('a'), b = f.client('b'), c = f.client('c');
-    await f.socket.Message(b, { method: 'db.object.read', filter: { query: { value: 5 } } });
-    await f.socket.Message(c, { method: 'db.object.read', filter: { query: { value: 5 } } });
+    await f.socket.Message(b, { execute: 'db.object.read', filter: { query: { value: 5 } } });
+    await f.socket.Message(c, { execute: 'db.object.read', filter: { query: { value: 5 } } });
     b.userId = 'allowed'; c.userId = 'denied';
     f.socket.authorize = { check: async (_, user) => user === 'denied' ? false : true };
     f.clear();
-    await f.socket.Message(a, { method: 'db.object.create', object: { value: 5 } });
+    await f.socket.Message(a, { execute: 'db.object.create', object: { value: 5 } });
     assert.equal(f.messages.get('a').length, 1);
     assert.equal(f.messages.get('b').length, 1);
     assert.equal(f.messages.get('c').length, 0);
@@ -101,7 +101,7 @@ test('empty filtered reads register the branch for future matching creates', asy
 test('clients cannot forge awareness references or choose a worker', async t => {
     const f = await fixture(t);
     const a = f.client('a');
-    await f.socket.Message(a, { method: 'db.object.create', worker: 99, workerId: 99,
+    await f.socket.Message(a, { execute: 'db.object.create', worker: 99, workerId: 99,
         awareness: ['forged-reference'], object: { value: 1 } });
     assert.equal(f.requests[0].worker, undefined);
     assert.equal(f.requests[0].workerId, undefined);

@@ -41,8 +41,8 @@ function mergeConfig(target, source) {
 }
 
 function isApplicationMessage(data) {
-    return Boolean((data?.method || data?.endpoint) &&
-        !(data.method && socketProtocolMethods.has(data.method)));
+    return Boolean((data?.execute || data?.endpoint) &&
+        !(data.execute && socketProtocolExecutes.has(data.execute)));
 }
 
 /**
@@ -191,7 +191,7 @@ export class SocketServer extends EventEmitter {
             ? configuredDuration
             : 3000;
         this._safeSend(socket, {
-            method: 'defer',
+            execute: 'defer',
             duration,
             uuid: data.uuid,
             clientId: data.clientId,
@@ -237,7 +237,7 @@ export class SocketServer extends EventEmitter {
                     errors.organizationBalance = organizationBalance ?? organization?.organizationBalance;
                     errors.error = organization?.error;
                     self._safeSend(socket, {
-                        method: "Access Denied",
+                        execute: "Access Denied",
                         error: errors
                     });
                     return socket.close(1008, "Organization balance depleted");
@@ -289,7 +289,7 @@ export class SocketServer extends EventEmitter {
                             );
                         const userStatus = {
                             socket,
-                            method: "userStatus",
+                            execute: "userStatus",
                             host: socket.host,
                             userId: options.userId,
                             clientId: options.clientId,
@@ -311,7 +311,7 @@ export class SocketServer extends EventEmitter {
                 }
             } else {
                 self._safeSend(socket, {
-                    method: "Access Denied",
+                    execute: "Access Denied",
                     error: "An organizationId is required"
                 });
             }
@@ -351,7 +351,7 @@ export class SocketServer extends EventEmitter {
             self.delete(socket);
         });
 
-        this._safeSend(socket, { method: "connect", connectedKey: socket.pathname });
+        this._safeSend(socket, { execute: "connect", connectedKey: socket.pathname });
     }
 
     add(socket) {
@@ -371,7 +371,7 @@ export class SocketServer extends EventEmitter {
             this.organizations.set(organizationId, organization);
 
             void this.server.db?.execute({
-                method: "db.object.update",
+                execute: "db.object.update",
                 host: socket.host,
                 array: "organizations",
                 object: {
@@ -446,7 +446,7 @@ export class SocketServer extends EventEmitter {
         const origin = (!data.serverId || data.serverId === this.serverId) &&
             (data.workerId == null || this.workerId == null || String(data.workerId) === String(this.workerId)) &&
             this.sockets.get(data.socketId);
-        const clientIds = /\.(create|update|delete)$/.test(data.method)
+        const clientIds = /\.(create|update|delete)$/.test(data.execute)
             ? getAwareness(this.awareness, data.organizationId, data.awareness) : new Set();
         if (origin && origin.organizationId === data.organizationId) clientIds.add(origin.clientId);
         for (const clientId of clientIds) {
@@ -516,7 +516,7 @@ export class SocketServer extends EventEmitter {
             }
             return clients;
         } catch (error) {
-            console.error("[SocketServer] Error in get method:", error);
+            console.error("[SocketServer] Error in get execute:", error);
             return new Map();
         }
     }
@@ -544,7 +544,7 @@ export class SocketServer extends EventEmitter {
 
                 if (organization.clients.size === 0) {
                     void this.server.db?.execute({
-                        method: "db.object.update",
+                        execute: "db.object.update",
                         host: socket.host,
                         array: "organizations",
                         object: {
@@ -626,7 +626,7 @@ export class SocketServer extends EventEmitter {
         for (const orgId of ids) {
             if (details.propagate && typeof this.server?.send === 'function') {
                 const distributedEvent = {
-                    method: 'organization.evicted',
+                    execute: 'organization.evicted',
                     organizationId: orgId,
                     reason: details.reason || 'evicted',
                     organizationBalance: details.organizationBalance,
@@ -667,7 +667,7 @@ export class SocketServer extends EventEmitter {
             for (const socket of orgSockets) {
                 try {
                     // Send a clean departure frame if open
-                    this._safeSend(socket, { method: "disconnect", reason: "Shedding / Draining Process" });
+                    this._safeSend(socket, { execute: "disconnect", reason: "Shedding / Draining Process" });
                     socket.bypassDeleteCascade = true; // Mark socket so its 'close' event ignores redundant cascades
                     socket.terminate(); // Force terminate the underlying TCP/TLS connection
                 } catch (err) {
@@ -752,7 +752,7 @@ export class SocketServer extends EventEmitter {
             });
         } else if (options.propagate === true && typeof this.server?.send === 'function') {
             Promise.resolve(this.server.send({
-                method: 'organization.balance',
+                execute: 'organization.balance',
                 organizationId,
                 organizationBalance: true,
                 balance: data.balance,
@@ -809,10 +809,10 @@ export class SocketServer extends EventEmitter {
                 bytes: complete.legacy?.byteLength ?? (complete.json.length + complete.binaries.reduce((size, binary) => size + binary.byteLength, 0))
             });
 
-            if (data.method || data.endpoint) {
+            if (data.execute || data.endpoint) {
                 await this.Message(socket, data);
             } else {
-                data.error = "method or endpoint is required";
+                data.error = "execute or endpoint is required";
                 return this._safeSend(socket, data);
             }
         } catch (e) {
@@ -853,7 +853,7 @@ export class SocketServer extends EventEmitter {
                 new Date(new Date().toISOString()).getTime() >= socket.expires
             ) {
                 await this.server.send({
-                    method: "updateUserStatus",
+                    execute: "updateUserStatus",
                     userId: socket.userId,
                     host: socket.host,
                     clientId: data.clientId,
@@ -906,11 +906,9 @@ export class SocketServer extends EventEmitter {
                 if (authorized.authorized) data = authorized.authorized;
             } // End of Authorization Block
 
-            const moduleName = data.method?.split(".")[0];
-            // Dispatch built-in services directly; registered application methods use server.on().
-            if (data.api) {
-                await this.server.api.send(data);
-            } else if (this.server[moduleName]) {
+            const moduleName = data.execute?.split(".")[0];
+            // Dispatch built-in services directly; registered application execute operations use server.on().
+            if (this.server[moduleName]) {
                 if (typeof this.server[moduleName].execute === "function") {
                     await this.server[moduleName].execute(data, { send: true });
                 } else if (typeof this.server[moduleName].send === "function") {
@@ -918,10 +916,10 @@ export class SocketServer extends EventEmitter {
                 } else {
                     this.server.emit(moduleName, data);
                 }
-            } else if (data.method === "crdt" || data.method === "cursor") {
+            } else if (data.execute === "crdt" || data.execute === "cursor") {
                 this.server.send(data);
             } else {
-                this.server.emit(data.method, data);
+                this.server.emit(data.execute, data);
             }
 
         } catch (e) {
@@ -933,12 +931,12 @@ export class SocketServer extends EventEmitter {
         data = { ...data };
         this.registerAwareness(data);
 
-        if (data.method === 'organization.balance') {
+        if (data.execute === 'organization.balance') {
             this.setOrganizationBalance(data, { propagate: false });
             return;
         }
 
-        if (data.method === 'organization.evicted') {
+        if (data.execute === 'organization.evicted') {
             if (
                 typeof data.organizationBalance === 'boolean' ||
                 Number.isFinite(Number(data.balance))
@@ -970,14 +968,14 @@ export class SocketServer extends EventEmitter {
             data.log !== false &&
             data.log !== "false" &&
             data.array !== "activities" &&
-            !data.method.endsWith(".read") &&
-            data.method !== "updateUserStatus" &&
-            data.method !== "userStatus" &&
-            data.method !== "crdt" &&
-            data.method !== "cursor"
+            !data.execute.endsWith(".read") &&
+            data.execute !== "updateUserStatus" &&
+            data.execute !== "userStatus" &&
+            data.execute !== "crdt" &&
+            data.execute !== "cursor"
         ) {
             let logPayload = {
-                method: data.method,
+                execute: data.execute,
                 organizationId: data.organizationId,
                 userId: data.userId,
                 timestamp: new Date().toISOString()
@@ -999,7 +997,7 @@ export class SocketServer extends EventEmitter {
             }
 
             void this.server.db?.execute({
-                method: "db.object.create",
+                execute: "db.object.create",
                 host: data.host,
                 array: "activities",
                 log: false,

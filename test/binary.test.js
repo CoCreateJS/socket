@@ -31,7 +31,7 @@ test('binary serialization preserves nested application values and binary types'
 });
 
 test('socket payloads send a readable JSON message when they have no binary sections', () => {
-    const segments = encodeSegments({ method: 'db.object.read' });
+    const segments = encodeSegments({ execute: 'db.object.read' });
     assert.match(segments.json, /object.read/);
     assert.deepEqual(segments.binaries, []);
 });
@@ -88,7 +88,7 @@ test('Socket Server reassembles and preserves operators and binary sections', as
         manager.onMessage(socket, data, typeof data !== 'string').then(() => callback(), callback);
     } };
     const value = {
-        method: 'db.object.create',
+        execute: 'db.object.create',
         created: new Date(1234),
         object: [{
             value: '雪🙂'.repeat(20_000),

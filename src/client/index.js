@@ -62,8 +62,8 @@ const socketProtocolMethods = new Set(["connect", "disconnect", "defer", "heartb
 const delay = 1000 + Math.floor(Math.random() * 3000);
 
 function isApplicationMessage(data) {
-    return Boolean((data?.method || data?.endpoint) &&
-        !(data.method && socketProtocolMethods.has(data.method)));
+    return Boolean((data?.execute || data?.endpoint) &&
+        !(data.execute && socketProtocolExecutes.has(data.execute)));
 }
 
 let organizationPromise = null;
@@ -335,7 +335,7 @@ const CoCreateSocketClient = {
                 if (socket.__disconnectNotified) return;
                 socket.__disconnectNotified = true;
                 self.__fireListeners({
-                    method: "disconnect",
+                    execute: "disconnect",
                     socketId: socket.id,
                     url: socket.url,
                     event
@@ -376,7 +376,7 @@ const CoCreateSocketClient = {
                     } finally {
                         releaseSocketSegments(socket, complete);
                     }
-                    if (message.method === "defer") {
+                    if (message.execute === "defer") {
                         self.handleDefer(message);
                         return;
                     }
@@ -385,20 +385,20 @@ const CoCreateSocketClient = {
                     }
                     // Transport open precedes server authentication and message setup.
                     // Flush requests only after the server confirms it is ready.
-                    if (message.method === "connect") {
+                    if (message.execute === "connect") {
                         self.connected = true;
                         socket.connected = true;
                         socket.__disconnectNotified = false;
                         delete data.currentReconnectDelay;
                         self.checkMessageQueue();
-                    } else if (message.method === "disconnect") {
+                    } else if (message.execute === "disconnect") {
                         socket.connected = false;
                         self.connected = false;
                         socket.__disconnectNotified = true;
                     }
                     message.receiverFrameId = self.frameId;
                     if (message.error) {
-                        console.error(message.method, message.error);
+                        console.error(message.execute, message.error);
                         if (message.serverOrganization === false)
                             self.serverOrganization =
                                 self.serverStorage = false;
@@ -409,7 +409,7 @@ const CoCreateSocketClient = {
                     }
 
                     if (
-                        message.method != "connect" &&
+                        message.execute != "connect" &&
                         typeof message == "object"
                     ) {
                         if (isBrowser && message._id) {
@@ -453,7 +453,7 @@ const CoCreateSocketClient = {
                         message.clientId === self.clientId &&
                         message.frameId === self.frameId;
                     if (
-                        message.method === "connect" ||
+                        message.execute === "connect" ||
                         !isSender ||
                         message.broadcastSender !== false
                     )
@@ -472,14 +472,16 @@ const CoCreateSocketClient = {
  * @environment client
  * @environment server
  */
-        const listeners = this.listeners.get(data.method) || [];
+        if (typeof data?.execute !== "string") return;
+
+        const listeners = this.listeners.get(data.execute) || [];
         listeners.forEach((listener) => {
             listener(data);
         });
 
-        if (data.method.includes(".")) {
+        if (data.execute.includes(".")) {
             const listeners =
-                this.listeners.get(data.method.split(".")[0]) || [];
+                this.listeners.get(data.execute.split(".")[0]) || [];
             listeners.forEach((listener) => {
                 listener(data);
             });

@@ -49,13 +49,13 @@ The Node entry exports both roles. Browser builds resolve the client entry witho
 
 ## Client usage
 
-Messages use one envelope. The `method` selects the event or operation and the remaining properties contain its payload.
+Messages use one envelope. The `execute` field selects the event or operation and the remaining properties contain its payload.
 
 ```js
 import { SocketClient } from "@cocreate/socket";
 
 const response = await SocketClient.send({
-    method: "notification",
+    execute: "notification",
     message: "The workspace was updated",
     broadcast: false,
     broadcastClient: true
@@ -81,7 +81,7 @@ Set `socket.chunkSize` through CoCreate's existing configuration system in KiB. 
 -   `socketId` identifies an individual WebSocket instance. It is generated for each socket and is not shared through session storage.
 -   `broadcast` controls server delivery. `false` targets the originating or selected client; `true` targets eligible clients in the organization.
 -   `broadcastClient` controls whether a received server message is relayed to the browser's other same-origin contexts.
--   `broadcastSender: false` prevents the originating frame from firing normal method listeners for the response. The response still returns and resolves its UUID promise.
+-   `broadcastSender: false` prevents the originating frame from firing normal execute listeners for the response. The response still returns and resolves its UUID promise.
 
 The socket server sends to one connected socket for each selected `clientId`. If one socket cannot be reached, it can try another socket belonging to that client. Browser-context awareness is then handled by the client when `broadcastClient` is enabled.
 
@@ -131,11 +131,11 @@ Client deletion closes its sockets using the normal organization disconnect grac
 
 ## Message routing
 
-Messages are JSON objects and must contain `method`. The same envelope is passed through application handlers and returned to clients.
+Application messages are JSON objects and must contain `execute`. The same envelope is passed through application handlers and returned to clients.
 
 ```js
 {
-    method: "notification",
+    execute: "notification",
     message: "The workspace was updated",
     organizationId: "ORGANIZATION_ID",
     clientId: "CLIENT_ID",
@@ -146,9 +146,9 @@ Messages are JSON objects and must contain `method`. The same envelope is passed
 Incoming envelopes are dispatched as follows:
 
 - `api` envelopes emit the `api` event.
-- CRUD methods beginning with `storage`, `database`, `array`, `index`, or `object` emit their complete method name.
+- CRUD operations beginning with `storage`, `database`, `array`, `index`, or `object` emit their complete execute value.
 - `crdt` and `cursor` messages enter `server.send()`.
-- Other messages emit the top-level portion of `method`.
+- Other messages emit the top-level portion of `execute`.
 
 ## Client and socket selection
 

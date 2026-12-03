@@ -5,7 +5,7 @@ import { SegmentReceiver, createFrames } from '@cocreate/utils/segments';
 
 const runs = Number(process.env.BENCH_RUNS || 300);
 const small = {
-    method: 'db.object.update',
+    execute: 'db.object.update',
     organizationId: 'org-123',
     text: 'Unicode payload: Καλημέρα 世界 🌍',
     timestamp: new Date(1730000000000),

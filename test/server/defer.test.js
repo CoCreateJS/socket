@@ -29,7 +29,7 @@ test('server defers app messages at the configured memory threshold and resumes 
             bufferedAmount: 0,
             send(data, _options, callback) { frames.push(data); callback?.(); }
         };
-        await sendSocketSegments(sender, encodeSegments({ method: 'db.object.read', uuid }, { operators: false }));
+        await sendSocketSegments(sender, encodeSegments({ execute: 'db.object.read', uuid }, { operators: false }));
         for (const frame of frames) await manager.onMessage(socket, frame, typeof frame !== 'string');
     };
 
@@ -44,7 +44,7 @@ test('server defers app messages at the configured memory threshold and resumes 
             releaseSocketSegments(responseReceiver, complete);
         }
     }
-    assert.equal(response.method, 'defer');
+    assert.equal(response.execute, 'defer');
     assert.equal(response.duration, 3000);
     assert.equal(response.uuid, 'deferred-request');
 
