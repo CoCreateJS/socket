@@ -183,7 +183,7 @@ external wrapper so existing Socket consumers keep their usual behavior.
 
 | Component | Receive path | Application handoff |
 | --- | --- | --- |
-| Socket Client | `onMessage(socket, frame, connection)` reassembles and decodes frames and processes the Socket protocol. | It calls `Message(socket, envelope)`. The default method resolves pending sends, handles browser delivery, and fires listeners registered with `listen(execute, callback)`. A wrapper can replace `Message()` on its own client to handle decoded envelopes directly. |
+| Socket Client | `onMessage(socket, frame, connection)` reassembles and decodes frames and processes the Socket protocol. | It calls `Message(socket, envelope)`. The default method resolves pending sends, handles browser delivery, and fires events registered with `on(execute, callback)`. `listen()` remains a compatibility alias. A wrapper can replace `Message()` on its own client to handle decoded envelopes directly. |
 | Socket Server | `onMessage(socket, frame, isBinary)` reassembles and decodes frames, handles defer, and accounts for ingress. | It calls `Message(socket, envelope)` with the decoded envelope. The default method normalizes connection identity, authorizes the incoming message, and dispatches it. A wrapper that takes over this method also owns the identity and authorization checks that apply to its new path. |
 
 The Cluster mesh prototype uses the client handoff to pass decoded peer

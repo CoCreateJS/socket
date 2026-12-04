@@ -129,7 +129,7 @@ const CoCreateSocketClient = {
  * @environment server
  */
     connected: false,
-    listeners: new Map(),
+    events: new Map(),
     /**
      *
  * @public
@@ -334,7 +334,7 @@ const CoCreateSocketClient = {
                 self.requeueDeferredProbe();
                 if (socket.__disconnectNotified) return;
                 socket.__disconnectNotified = true;
-                self.__fireListeners({
+                self.emit("disconnect", {
                     execute: "disconnect",
                     socketId: socket.id,
                     url: socket.url,
@@ -431,7 +431,7 @@ const CoCreateSocketClient = {
      * @environment client
      * @environment server
      */
-    Message(socket, message) {
+    async Message(socket, message) {
         message.receiverFrameId = this.frameId;
         if (
             message.execute != "connect" &&
@@ -458,6 +458,7 @@ const CoCreateSocketClient = {
                 console.error("Failed to broadcast local socket message", error);
             });
 
+        const hasUuidEvent = Boolean(message?.uuid && this.messageEvents[message.uuid]);
         if (message && message.uuid) {
             if (isBrowser) {
                 const event = new window.CustomEvent(
@@ -479,31 +480,71 @@ const CoCreateSocketClient = {
             message.execute === "connect" ||
             !isSender ||
             message.broadcastSender !== false
-        )
-            this.__fireListeners(message);
+        ) {
+            const emitted = this.emit(message.execute, message);
+            const isDatabaseEvent = typeof message.execute === "string" && message.execute.startsWith("db.");
+            if (!hasUuidEvent && (!emitted || isDatabaseEvent)) {
+                await this.dispatchModule(message);
+            }
+        }
     },
 
-    __fireListeners(data) {
+    async dispatchModule(message) {
+        if (typeof message?.execute !== "string") return;
+        const moduleName = message.execute.split(".")[0];
+        const CoCreate = isBrowser ? window.CoCreate : globalThis.CoCreate;
+        const module = CoCreate?.[moduleName];
+        if (!module) return;
+
+        if (typeof module.execute === "function") {
+            await module.execute(message, { send: true });
+        } else if (typeof module.send === "function") {
+            await module.send(message);
+        }
+    },
+
+    emit(event, data) {
         /**
          *
  * @public
  * @environment client
  * @environment server
  */
-        if (typeof data?.execute !== "string") return;
+        if (typeof event !== "string") return false;
 
-        const listeners = this.listeners.get(data.execute) || [];
+        const listeners = this.events.get(event) || [];
         listeners.forEach((listener) => {
             listener(data);
         });
 
-        if (data.execute.includes(".")) {
-            const listeners =
-                this.listeners.get(data.execute.split(".")[0]) || [];
-            listeners.forEach((listener) => {
+        if (event.includes(".")) {
+            const moduleListeners = this.events.get(event.split(".")[0]) || [];
+            moduleListeners.forEach((listener) => {
                 listener(data);
             });
+            return listeners.length > 0 || moduleListeners.length > 0;
         }
+        return listeners.length > 0;
+    },
+
+    on(event, listener) {
+        if (!this.events.has(event)) this.events.set(event, []);
+        this.events.get(event).push(listener);
+        return this;
+    },
+
+    off(event, listener) {
+        const listeners = this.events.get(event);
+        if (!listeners) return this;
+        const remaining = listeners.filter(callback => callback !== listener);
+        if (remaining.length) this.events.set(event, remaining);
+        else this.events.delete(event);
+        return this;
+    },
+
+    // Compatibility alias for existing Socket Client consumers.
+    listen(event, listener) {
+        return this.on(event, listener);
     },
 
     checkMessageQueue() {
@@ -774,14 +815,6 @@ const CoCreateSocketClient = {
         }
     },
 
-    listen(action, callback) {
-        if (!this.listeners.get(action)) {
-            this.listeners.set(action, [callback]);
-        } else {
-            this.listeners.get(action).push(callback);
-        }
-    },
-
     reconnect(config, socket) {
         let self = this;
         if (!config.currentReconnectDelay)
@@ -896,7 +929,7 @@ const CoCreateSocketClient = {
     },
 
     sendLocalMessage(data) {
-        this.__fireListeners(data);
+        this.emit(data?.execute, data);
     },
 
     async broadcastLocalMessage(message) {

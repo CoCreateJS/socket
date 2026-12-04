@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
 import Config from '@cocreate/config';
-import { createDB } from '../../../db/src/index.js';
+import { createRuntime } from '../../../db/test-support/runtime.mjs';
 import { SocketServer } from '../../src/server/index.js';
 import { decodeSegments } from '@cocreate/coson';
 import { getAwareness } from '@cocreate/utils/awareness';
@@ -22,7 +22,7 @@ async function fixture(t) {
     server.workers.awareness = new Map();
     const requests = [];
     server.send = async payload => payload;
-    const db = await createDB(server, { directory });
+    const db = await createRuntime(server, { directory });
     const socket = new SocketServer(server);
     server.socket = socket;
     const messages = new Map();
@@ -43,7 +43,7 @@ async function fixture(t) {
         socket.sockets.set(connection.id, connection);
         return connection;
     }
-    server.crud = { send: async request => {
+    server.db = { execute: async request => {
         assert.equal(request.subscription, undefined);
         requests.push(request);
         const result = await db.send({ ...scope, ...request });
@@ -52,7 +52,7 @@ async function fixture(t) {
     } };
     t.after(async () => {
         socket.close();
-        await db.flushDisk();
+        await db.close();
         for (const [event, listeners] of previous)
             for (const listener of process.listeners(event)) if (!listeners.includes(listener)) process.removeListener(event, listener);
         await rm(directory, { recursive: true, force: true });
