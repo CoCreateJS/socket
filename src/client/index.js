@@ -365,104 +365,122 @@ const CoCreateSocketClient = {
                 self.reconnect(data, socket);
             };
 
-            socket.onmessage = function (message) {
-                try {
-                    const complete = receiveSocketSegment(socket, message.data, typeof message.data !== "string");
-                    if (!complete) return;
-                    try {
-                        message = complete.legacy
-                            ? decode(complete.legacy, { operators: true })
-                            : decodeSegments(complete, { operators: true });
-                    } finally {
-                        releaseSocketSegments(socket, complete);
-                    }
-                    if (message.execute === "defer") {
-                        self.handleDefer(message);
-                        return;
-                    }
-                    if (message.uuid && self.messageEvents[message.uuid] && self.deferActive) {
-                        self.resumeDeferred(message.uuid);
-                    }
-                    // Transport open precedes server authentication and message setup.
-                    // Flush requests only after the server confirms it is ready.
-                    if (message.execute === "connect") {
-                        self.connected = true;
-                        socket.connected = true;
-                        socket.__disconnectNotified = false;
-                        delete data.currentReconnectDelay;
-                        self.checkMessageQueue();
-                    } else if (message.execute === "disconnect") {
-                        socket.connected = false;
-                        self.connected = false;
-                        socket.__disconnectNotified = true;
-                    }
-                    message.receiverFrameId = self.frameId;
-                    if (message.error) {
-                        console.error(message.execute, message.error);
-                        if (message.serverOrganization === false)
-                            self.serverOrganization =
-                                self.serverStorage = false;
-                        else if (message.serverStorage === false)
-                            self.serverStorage = false;
-                        else if (message.organizationBalance === false)
-                            self.organizationBalance = false;
-                    }
-
-                    if (
-                        message.execute != "connect" &&
-                        typeof message == "object"
-                    ) {
-                        if (isBrowser && message._id) {
-                            let lastSynced = config.get(socket.url);
-
-                            if (!lastSynced) {
-                                config.set(socket.url, message._id);
-                            } else if (lastSynced !== message._id) {
-                                if (
-                                    ObjectId(lastSynced).timestamp <
-                                    ObjectId(message._id).timestamp
-                                ) {
-                                    config.set(socket.url, message._id);
-                                }
-                            }
-                        }
-                    }
-
-                    message.status = "received";
-
-                    if (message.broadcastClient && isBrowser)
-                        self.broadcastLocalMessage(message).catch((error) => {
-                            console.error("Failed to broadcast local socket message", error);
-                        });
-
-                    if (message && message.uuid) {
-                        if (isBrowser) {
-                            const event = new window.CustomEvent(
-                                message.uuid,
-                                {
-                                    detail: message
-                                }
-                            );
-                            window.dispatchEvent(event);
-                        } else {
-                            process.emit(message.uuid, message);
-                        }
-                    }
-
-                    const isSender =
-                        message.clientId === self.clientId &&
-                        message.frameId === self.frameId;
-                    if (
-                        message.execute === "connect" ||
-                        !isSender ||
-                        message.broadcastSender !== false
-                    )
-                        self.__fireListeners(message);
-                } catch (e) {
-                    console.log(e);
-                }
-            };
+            socket.onmessage = event => self.onMessage(socket, event.data, data);
         }
+    },
+
+    /**
+     * Reassemble and decode frames before handing off the envelope.
+     * @public
+     * @environment client
+     * @environment server
+     */
+    async onMessage(socket, frame, connection = {}) {
+        try {
+            const complete = receiveSocketSegment(socket, frame, typeof frame !== "string");
+            if (!complete) return;
+            let message;
+            try {
+                message = complete.legacy
+                    ? decode(complete.legacy, { operators: true })
+                    : decodeSegments(complete, { operators: true });
+            } finally {
+                releaseSocketSegments(socket, complete);
+            }
+            if (message.execute === "defer") {
+                this.handleDefer(message);
+                return;
+            }
+            if (message.uuid && this.messageEvents[message.uuid] && this.deferActive) {
+                this.resumeDeferred(message.uuid);
+            }
+            // Transport open precedes server authentication and message setup.
+            // Flush requests only after the server confirms it is ready.
+            if (message.execute === "connect") {
+                this.connected = true;
+                socket.connected = true;
+                socket.__disconnectNotified = false;
+                delete connection.currentReconnectDelay;
+                this.checkMessageQueue();
+            } else if (message.execute === "disconnect") {
+                socket.connected = false;
+                this.connected = false;
+                socket.__disconnectNotified = true;
+            }
+            if (message.error) {
+                console.error(message.execute, message.error);
+                if (message.serverOrganization === false)
+                    this.serverOrganization =
+                        this.serverStorage = false;
+                else if (message.serverStorage === false)
+                    this.serverStorage = false;
+                else if (message.organizationBalance === false)
+                    this.organizationBalance = false;
+            }
+
+            message.status = "received";
+            await this.Message(socket, message);
+        } catch (error) {
+            console.log(error);
+        }
+    },
+
+    /**
+     * Handle a decoded envelope through request correlation and listeners.
+     * @public
+     * @environment client
+     * @environment server
+     */
+    Message(socket, message) {
+        message.receiverFrameId = this.frameId;
+        if (
+            message.execute != "connect" &&
+            typeof message == "object"
+        ) {
+            if (isBrowser && message._id) {
+                let lastSynced = config.get(socket.url);
+
+                if (!lastSynced) {
+                    config.set(socket.url, message._id);
+                } else if (lastSynced !== message._id) {
+                    if (
+                        ObjectId(lastSynced).timestamp <
+                        ObjectId(message._id).timestamp
+                    ) {
+                        config.set(socket.url, message._id);
+                    }
+                }
+            }
+        }
+
+        if (message.broadcastClient && isBrowser)
+            this.broadcastLocalMessage(message).catch((error) => {
+                console.error("Failed to broadcast local socket message", error);
+            });
+
+        if (message && message.uuid) {
+            if (isBrowser) {
+                const event = new window.CustomEvent(
+                    message.uuid,
+                    {
+                        detail: message
+                    }
+                );
+                window.dispatchEvent(event);
+            } else {
+                process.emit(message.uuid, message);
+            }
+        }
+
+        const isSender =
+            message.clientId === this.clientId &&
+            message.frameId === this.frameId;
+        if (
+            message.execute === "connect" ||
+            !isSender ||
+            message.broadcastSender !== false
+        )
+            this.__fireListeners(message);
     },
 
     __fireListeners(data) {

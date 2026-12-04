@@ -18,6 +18,7 @@ For complete API references, protocol event schemas, configuration guides, and e
 - [Connection](#connection)
 - [Socket collection](#socket-collection)
 - [Message routing](#message-routing)
+- [Adapting message handling](#adapting-message-handling)
 - [Binary transport](#binary-transport)
 - [Client and socket selection](#client-and-socket-selection)
 - [Authorization](#authorization)
@@ -93,13 +94,36 @@ The native `storage` event fires in the other same-origin contexts, not in the c
 
 ## Connection
 
-Initialize the socket class with a CoCreate server instance. The server supplies its HTTP and/or HTTPS upgrade source along with optional authentication, authorization, usage, and mesh services.
+### Attach Socket Server to a Node listener
+
+The caller creates the Node HTTP or HTTPS server and chooses its bind address and port with `listen()`. Socket Server attaches a WebSocket `upgrade` handler to each listener supplied in the CoCreate server context (`server.http` for `ws://`, `server.https` for `wss://`).
+
+For a CoCreate server that already has its listeners configured:
 
 ```js
-import { SocketServer } from "@cocreate/socket";
+import { SocketServer } from "@cocreate/socket/server";
 
-server.socket = new SocketServer(server);
+server.socket = await SocketServer.init(server);
 ```
+
+`SocketServer.init(server)` loads the configured Socket settings before constructing the instance. `new SocketServer(server, socketConfig)` attaches immediately using the supplied settings or the constructor defaults.
+
+### Use a dedicated HTTPS port
+
+Pass a separate CoCreate server context with its own listener and the services Socket Server uses, including configuration, usage, and any configured authentication and authorization. Supply only `https` as the upgrade source for this instance. Attach Socket Server before starting the listener.
+
+```js
+import { createServer } from "node:https";
+import { SocketServer } from "@cocreate/socket/server";
+
+// socketContext is the dedicated CoCreate server context.
+// tlsOptions contains the TLS key and certificate.
+socketContext.https = createServer(tlsOptions);
+socketContext.socket = await SocketServer.init(socketContext);
+socketContext.https.listen(8090, "0.0.0.0");
+```
+
+Clients connect to `wss://<host>:8090/<organizationId>`. For plain HTTP, create the listener with `node:http`, supply it as `socketContext.http`, and connect over `ws://`. The caller also owns closing the Node listener.
 
 The first WebSocket URL path segment is the `organizationId`. Connection options can be supplied as query parameters or as an encoded JSON WebSocket protocol value. Socket-client supplies `socketId`, `clientId`, client information, user information, and an authentication token.
 
@@ -149,6 +173,25 @@ Incoming envelopes are dispatched as follows:
 - CRUD operations beginning with `storage`, `database`, `array`, `index`, or `object` emit their complete execute value.
 - `crdt` and `cursor` messages enter `server.send()`.
 - Other messages emit the top-level portion of `execute`.
+
+## Adapting message handling
+
+Keep the Socket receive path responsible for reassembling frames, decoding
+envelopes, and handling connection protocol messages. Put application behavior
+at the decoded-message handoff. Make adaptations on a dedicated instance or an
+external wrapper so existing Socket consumers keep their usual behavior.
+
+| Component | Receive path | Application handoff |
+| --- | --- | --- |
+| Socket Client | `onMessage(socket, frame, connection)` reassembles and decodes frames and processes the Socket protocol. | It calls `Message(socket, envelope)`. The default method resolves pending sends, handles browser delivery, and fires listeners registered with `listen(execute, callback)`. A wrapper can replace `Message()` on its own client to handle decoded envelopes directly. |
+| Socket Server | `onMessage(socket, frame, isBinary)` reassembles and decodes frames, handles defer, and accounts for ingress. | It calls `Message(socket, envelope)` with the decoded envelope. The default method normalizes connection identity, authorizes the incoming message, and dispatches it. A wrapper that takes over this method also owns the identity and authorization checks that apply to its new path. |
+
+The Cluster mesh prototype uses the client handoff to pass decoded peer
+envelopes to `server.send(envelope)`, and it uses `SocketServer.send(envelope)`
+to publish to peers. The operation in `execute` travels with the envelope.
+Recipient selection is another application decision. A mesh wrapper can supply
+its own awareness lookup for its dedicated Socket Server while keeping
+Socket Server's authorization and send path.
 
 ## Client and socket selection
 
