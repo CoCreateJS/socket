@@ -1,3 +1,33 @@
+# [4.0.0](https://github.com/CoCreateJS/socket/compare/v3.0.1...v4.0.0) (2026-12-04)
+
+
+* feat!: use camelCase identity fields ([364eb77](https://github.com/CoCreateJS/socket/commit/364eb7744bce0b411f7524a4073923cf175653cb))
+
+
+### Bug Fixes
+
+* align CRUD methods with DB namespace ([577fe2d](https://github.com/CoCreateJS/socket/commit/577fe2dfccfc4e8a263343786154d9aa83f458ac))
+* align socket routing and organization discovery ([c0c4dd5](https://github.com/CoCreateJS/socket/commit/c0c4dd515569a5b3cf6d3029b02e01853a60e12e))
+* await database creation in awareness test fixture ([fe08c98](https://github.com/CoCreateJS/socket/commit/fe08c9844da1c9dff835a34b18b0003df521cb3f))
+* checkpoint CoCreateDB storage and module updates ([c854e7c](https://github.com/CoCreateJS/socket/commit/c854e7c39f887a1ce44dfe7257038bb0f2668b92))
+* initialize socket client identity and routing ([6338f73](https://github.com/CoCreateJS/socket/commit/6338f73531f2d289ecb9fc6f410637fac8721ebf))
+* **socket:** keep defer active through memory spikes ([dd9c995](https://github.com/CoCreateJS/socket/commit/dd9c9955467e894282b337e6266e8406279d3f10))
+* standardize execute database payloads ([68e1e68](https://github.com/CoCreateJS/socket/commit/68e1e682d52d1a74d65f39fb5cd0dd67a67abaea))
+
+
+### Features
+
+* add binary socket transport ([e08e2f7](https://github.com/CoCreateJS/socket/commit/e08e2f7e9baa552557cd72ad1e1d7bb2815865d7))
+* route CRUD responses by distribution ([e14d3bc](https://github.com/CoCreateJS/socket/commit/e14d3bc7da48c422467187ffbffd42d9114fde62))
+* **socket:** defer application messages under pressure ([487a6db](https://github.com/CoCreateJS/socket/commit/487a6dbec5ed2580175c22ab43ba2856a36606d1))
+* **socket:** implement IndexedDB for local socket message storage and retrieval ([fdd8549](https://github.com/CoCreateJS/socket/commit/fdd85496a9f96b7cfb9e21fbc41941e9b04bfc6e))
+* **socket:** route clients by CRUD awareness ([2f65372](https://github.com/CoCreateJS/socket/commit/2f65372ff4f931720206d06ab2f03ed873e10b2b))
+
+
+### BREAKING CHANGES
+
+* Replace organization_id and user_id contracts with organizationId and userId.
+
 ## [3.0.1](https://github.com/CoCreateJS/socket/compare/v3.0.0...v3.0.1) (2026-11-07)
 
 
