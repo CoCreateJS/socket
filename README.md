@@ -306,3 +306,7 @@ This software is dual-licensed under the GNU Affero General Public License versi
 
 - **Open Source Use:** For open-source projects and non-commercial use, this software is available under the AGPLv3. See the LICENSE file for the complete license text.
 - **Commercial Use:** Commercial users must obtain a commercial license. Commercial licenses are available when signing up for an API key through the CoCreate platform.
+# Socket Client event dispatch
+
+Socket Client application event subscriptions use the shared `@cocreate/events` core registry. Event names are matched exactly; dotted names do not automatically dispatch to a module-prefix listener. Socket routing falls back to the owning CoCreate module when no exact listener is registered. UUID response events and native socket lifecycle events remain transport concerns.
+

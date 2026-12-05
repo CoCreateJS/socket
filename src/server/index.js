@@ -274,12 +274,11 @@ export class SocketServer extends EventEmitter {
                     const authService = self.authenticate;
                     if (authService) {
                         const { userId, expires } =
-                            await authService.decodeToken(
-                                options.token,
-                                organizationId,
-                                options.clientId,
-                                socket.host
-                            );
+                            await authService.read({
+                                organizationId, host: socket.host,
+                                userId: options.userId,
+                                clientId: socket.clientId, token: options.token
+                            });
                         const userStatus = {
                             socket,
                             execute: "userStatus",
@@ -292,7 +291,7 @@ export class SocketServer extends EventEmitter {
                         if (userId) {
                             options.userId = userId;
                             socket.userId = userId;
-                            socket.expires = expires;
+                            socket.expires = Date.parse(expires);
                             userStatus.userStatus = "on";
                             self.server.emit("notification.user", socket);
                         }

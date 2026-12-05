@@ -15,6 +15,7 @@ function fixture() {
     manager.organizations = new Map([['org', { clients }]]);
     manager.sockets = new Map();
     manager.server = {
+        config: { get: () => undefined },
         usage: { send: data => usage.push(data) }, send() {},
         emit: (...args) => manager.emit(...args),
         api: { send: data => manager.emit('api', data) },
@@ -195,9 +196,10 @@ test('Socket dispatch preserves DB methods through authorization and delivery', 
     assert.equal(socket.lastMessage.uuid, 'request-id');
     assert.equal(socket.lastMessage.object[0].uuid, 'record');
 
-    await f.manager.Message(socket, { execute: 'db.object.read', uuid: 'legacy-id' });
-    assert.equal(requests.length, 1);
-    assert.equal(socket.lastMessage.uuid, 'request-id');
+    await f.manager.Message(socket, { execute: 'db.object.read', array: 'records', uuid: 'next-request-id' });
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1].array, 'records');
+    assert.equal(socket.lastMessage.uuid, 'next-request-id');
 });
 
 test('incoming messages replace client-supplied identity with accepted socket values', async () => {

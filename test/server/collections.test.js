@@ -9,7 +9,8 @@ function fixture(t) {
     const manager = new EventEmitter();
     Object.setPrototypeOf(manager, SocketServer.prototype);
     Object.assign(manager, {
-        server: { emit() {} }, workerId: 1, organizations: new Map(), organizationBalances: new Map(),
+        server: { config: { get: () => undefined }, usage: { send() {} }, emit() {} }, workerId: 1,
+        organizations: new Map(), organizationBalances: new Map(), awareness: new Map(),
         clients: new Map(), sockets: new Map(), users: new Map()
     });
     const sockets = new Sockets(manager);

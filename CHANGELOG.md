@@ -1447,3 +1447,7 @@
 ### Bug Fixes
 
 * removed data- from crud, fetch, filter and pass attributes ([54d593a](https://github.com/CoCreateJS/socket/commit/54d593ab4fc2d71e04ca52e154260808e45194c8))
+# Unreleased
+
+- Socket Client application events now use the shared `@cocreate/events` runtime registry. Module fallback runs only when no exact event listener handled the event.
+

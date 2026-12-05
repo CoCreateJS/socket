@@ -23,6 +23,7 @@
  */
 
 import { ObjectId, uid, uuid, getClientInfo } from "@cocreate/utils";
+import { on as sharedOn, once as sharedOnce, off as sharedOff, emit as sharedEmit } from "@cocreate/events/core";
 import { encodeSegments, decode, decodeSegments } from "@cocreate/coson";
 import config from "@cocreate/config";
 import { getSocketFrameSize, sendSocketSegments, receiveSocketSegment, releaseSocketSegments, clearSocketSegments } from "../transport.js";
@@ -129,7 +130,6 @@ const CoCreateSocketClient = {
  * @environment server
  */
     connected: false,
-    events: new Map(),
     /**
      *
  * @public
@@ -482,8 +482,7 @@ const CoCreateSocketClient = {
             message.broadcastSender !== false
         ) {
             const emitted = this.emit(message.execute, message);
-            const isDatabaseEvent = typeof message.execute === "string" && message.execute.startsWith("db.");
-            if (!hasUuidEvent && (!emitted || isDatabaseEvent)) {
+            if (!hasUuidEvent && !emitted) {
                 await this.dispatchModule(message);
             }
         }
@@ -510,35 +509,21 @@ const CoCreateSocketClient = {
  * @environment client
  * @environment server
  */
-        if (typeof event !== "string") return false;
-
-        const listeners = this.events.get(event) || [];
-        listeners.forEach((listener) => {
-            listener(data);
-        });
-
-        if (event.includes(".")) {
-            const moduleListeners = this.events.get(event.split(".")[0]) || [];
-            moduleListeners.forEach((listener) => {
-                listener(data);
-            });
-            return listeners.length > 0 || moduleListeners.length > 0;
-        }
-        return listeners.length > 0;
+        return sharedEmit(event, data);
     },
 
     on(event, listener) {
-        if (!this.events.has(event)) this.events.set(event, []);
-        this.events.get(event).push(listener);
+        sharedOn(event, listener);
+        return this;
+    },
+
+    once(event, listener) {
+        sharedOnce(event, listener);
         return this;
     },
 
     off(event, listener) {
-        const listeners = this.events.get(event);
-        if (!listeners) return this;
-        const remaining = listeners.filter(callback => callback !== listener);
-        if (remaining.length) this.events.set(event, remaining);
-        else this.events.delete(event);
+        sharedOff(event, listener);
         return this;
     },
 

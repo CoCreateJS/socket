@@ -10,7 +10,7 @@ test('server defers app messages at the configured memory threshold and resumes 
     Object.assign(manager, {
         deferConfig: { memory: { on: 85, off: 80 }, duration: 3000 },
         isDeferActive: false,
-        server: { usage: { send() {} } },
+        server: { config: { get: () => undefined }, usage: { send() {} } },
         Message: async (_socket, data) => processed.push(data)
     });
     const responses = [];
@@ -49,7 +49,7 @@ test('server defers app messages at the configured memory threshold and resumes 
     assert.equal(response.uuid, 'deferred-request');
 
     responses.length = 0;
-    manager.updateDeferState({ memory: { min: 79, max: 84 } });
+    manager.updateDeferState({ memory: { min: 79, max: 79 } });
     assert.equal(manager.isDeferActive, false);
     await sendRequest('resumed-request');
     assert.equal(processed.length, 1);

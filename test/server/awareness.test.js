@@ -4,7 +4,6 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
-import Config from '@cocreate/config';
 import { createRuntime } from '../../../db/test-support/runtime.mjs';
 import { SocketServer } from '../../src/server/index.js';
 import { decodeSegments } from '@cocreate/coson';
@@ -14,11 +13,11 @@ import { receiveSocketSegment, releaseSocketSegments } from '../../src/transport
 const organizationId = '000000000000000000000001';
 const scope = { organizationId, storage: 'production', database: 'app', array: 'items' };
 async function fixture(t) {
-    t.mock.method(Config, 'prompt', async () => ({}));
     const previous = new Map(['socket.destroyAll', 'socket.destroyOrgs', 'organization.balance'].map(event => [event, process.listeners(event)]));
     const directory = await mkdtemp(join(tmpdir(), 'socket-awareness-'));
     const server = Object.assign(new EventEmitter(), { id: 'node', workerId: 1, isPrimary: true, workers: new Map(),
-        cluster: Object.assign(new EventEmitter(), { send() {} }), usage: { send() {} } });
+        cluster: Object.assign(new EventEmitter(), { send() {} }), usage: { send() {} },
+        config: { prompt: async () => ({}), get: () => undefined } });
     server.workers.awareness = new Map();
     const requests = [];
     server.send = async payload => payload;
@@ -46,7 +45,7 @@ async function fixture(t) {
     server.db = { execute: async request => {
         assert.equal(request.subscription, undefined);
         requests.push(request);
-        const result = await db.send({ ...scope, ...request });
+        const result = await db.send({ ...request, ...scope });
         await socket.send({ ...result, log: false, socketId: request.socketId, clientId: request.clientId,
             serverId: server.id, workerId: server.workerId });
     } };
@@ -62,39 +61,41 @@ async function fixture(t) {
 
 test('CRUD awareness references index clients and route matching changes', async t => {
     const f = await fixture(t);
+    await f.db.send({ organizationId, storage: 'production', database: 'app', execute: 'db.array.create', array: { name: 'items' } });
     const created = await f.db.send({ ...scope, execute: 'db.object.create', object: [{ value: 1 }, { value: 2 }] });
     const [first, second] = created.object;
     const a = f.client('a'), b = f.client('b'), c = f.client('c');
     f.client('unused');
-    await f.socket.Message(a, { execute: 'db.object.read', object: { _id: first._id } });
+    await f.socket.Message(a, { execute: 'db.object.read', object: { uuid: first.uuid } });
     const reference = f.messages.get('a')[0].awareness[0];
     assert.deepEqual([...getAwareness(f.socket.awareness, organizationId, [reference])], ['a']);
-    await f.socket.Message(b, { execute: 'db.object.read', object: { _id: first._id } });
-    await f.socket.Message(c, { execute: 'db.object.read', object: { _id: second._id } });
+    await f.socket.Message(b, { execute: 'db.object.read', object: { uuid: first.uuid } });
+    await f.socket.Message(c, { execute: 'db.object.read', object: { uuid: second.uuid } });
     assert.deepEqual([...getAwareness(f.socket.awareness, organizationId, [reference])], ['a', 'b']);
     assert.equal(f.messages.get('a').length, 1, 'another read returns only to its requester');
     f.clear();
-    await f.socket.Message(a, { execute: 'db.object.update', object: { _id: first._id, $inc: { value: 2 } } });
+    await f.socket.Message(a, { execute: 'db.object.update', object: { uuid: first.uuid, $inc: { value: 2 } } });
     assert.equal(f.messages.get('a').length, 1);
     assert.equal(f.messages.get('b').length, 1);
-    assert.equal(f.messages.get('c').length, 0);
+    assert.equal(f.messages.get('c').length, 1, 'reading a sibling registers the shared parent branch');
     assert.equal(f.messages.get('unused').length, 0);
     assert.equal(f.messages.get('b')[0].execute, 'db.object.update');
     assert.equal(f.messages.get('b')[0].object[0].value, 3);
 });
 
-test('empty filtered reads register the branch for future matching creates', async t => {
+test('empty filtered reads do not register unseen object awareness references', async t => {
     const f = await fixture(t);
     await f.db.send({ organizationId, storage: 'production', database: 'app', execute: 'db.array.create', array: { name: 'items' } });
     const a = f.client('a'), b = f.client('b'), c = f.client('c');
     await f.socket.Message(b, { execute: 'db.object.read', filter: { query: { value: 5 } } });
     await f.socket.Message(c, { execute: 'db.object.read', filter: { query: { value: 5 } } });
+    assert.equal(f.socket.awareness.get(organizationId)?.size ?? 0, 0);
     b.userId = 'allowed'; c.userId = 'denied';
     f.socket.authorize = { check: async (_, user) => user === 'denied' ? false : true };
     f.clear();
     await f.socket.Message(a, { execute: 'db.object.create', object: { value: 5 } });
     assert.equal(f.messages.get('a').length, 1);
-    assert.equal(f.messages.get('b').length, 1);
+    assert.equal(f.messages.get('b').length, 0);
     assert.equal(f.messages.get('c').length, 0);
 });
 
