@@ -1,17 +1,28 @@
 {
   "name": "@cocreate/socket",
   "version": "4.0.0",
-  "description": "Client and server WebSocket interfaces for CoCreate.",
+  "description": "Composable client and server WebSocket APIs for real-time application communication, message routing, publish-subscribe delivery and cross-browser-context coordination, with distributed server mesh integration.",
   "keywords": [
+    "cocreatejs",
+    "javascript",
+    "nodejs",
+    "websocket",
+    "realtime",
+    "messaging",
+    "pubsub",
+    "distributed-systems",
+    "mesh-network",
+    "client",
+    "server",
     "websocket-server",
-    "real-time-collaboration",
-    "multi-tenancy",
-    "state-synchronization",
-    "cluster-mesh",
-    "headless-cms",
-    "low-latency",
-    "p2p-replication",
-    "event-streaming"
+    "realtime-framework",
+    "collaboration",
+    "websocket-client",
+    "cross-tab-messaging",
+    "message-routing",
+    "binary-transport",
+    "browser-contexts",
+    "collaborative-applications"
   ],
   "publishConfig": {
     "access": "public"
@@ -38,7 +49,6 @@
     "@cocreate/events": "^4.0.0",
     "@cocreate/config": "^2.0.2",
     "@cocreate/utils": "^2.0.3",
-    "@cocreate/organizations": "^3.0.2",
     "@cocreate/coson": "^1.0.0",
     "ws": "^8.21.1"
   },
