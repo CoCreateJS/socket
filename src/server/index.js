@@ -52,7 +52,7 @@ function isApplicationMessage(data) {
  * @environment server
  */
 export class SocketServer {
-    constructor(server, socketConfig = defaultSocketConfig) {
+    constructor(server, socketConfig = defaultSocketConfig, { deferAttach = false } = {}) {
         // Cache reference to primary server process manager - Must be defined
         this.server = server;
         this.serverId = server.id;
@@ -89,7 +89,7 @@ export class SocketServer {
         this.upgradeWs = this._upgradeWs.bind(this);
         this.attachedHttp = null;
         this.attachedHttps = null;
-        this.attach();
+        if (!deferAttach) this.attach();
 
         // Hook up process-level events to allow other modules (Telemetry, CoCreateServer) to invoke evictions
         process.on('socket.destroyAll', () => {
