@@ -27,6 +27,7 @@ import { on as sharedOn, once as sharedOnce, off as sharedOff, emit as sharedEmi
 import { encodeSegments, decode, decodeSegments } from "@cocreate/coson";
 import config from "@cocreate/config";
 import { getSocketFrameSize, sendSocketSegments, receiveSocketSegment, releaseSocketSegments, clearSocketSegments } from "../transport.js";
+import { receiveMessage } from "../receive.js";
 
 const isBrowser = typeof window !== "undefined";
 
@@ -136,7 +137,7 @@ const CoCreateSocketClient = {
  * @environment client
  * @environment server
  */
-    messageEvents: new Map(),
+    pendingRequests: new Map(),
     /**
      *
  * @public
@@ -144,8 +145,6 @@ const CoCreateSocketClient = {
  * @environment server
  */
     messageQueue: new Map(),
-    messageRejects: new Map(),
-    messageEventHandlers: new Map(),
     pendingMessages: new Map(),
     deferredMessages: new Map(),
     deferredBytes: 0,
@@ -391,18 +390,6 @@ const CoCreateSocketClient = {
                 this.handleDefer(message);
                 return;
             }
-            const correlationUUID = typeof message.uuid === "string" && message.uuid.length
-                ? message.uuid
-                : null;
-            const hasOutstandingRequest = Boolean(
-                correlationUUID && this.messageEvents.has(correlationUUID)
-            );
-            if (hasOutstandingRequest) {
-                this.emit(correlationUUID, message);
-            }
-            if (hasOutstandingRequest && this.deferActive) {
-                this.resumeDeferred(message.uuid);
-            }
             // Transport open precedes server authentication and message setup.
             // Flush requests only after the server confirms it is ready.
             if (message.execute === "connect") {
@@ -441,12 +428,6 @@ const CoCreateSocketClient = {
      * @environment server
      */
     async Message(socket, message) {
-        const correlationUUID = typeof message?.uuid === "string" && message.uuid.length
-            ? message.uuid
-            : null;
-        const hasOutstandingRequest = Boolean(
-            correlationUUID && this.messageEvents.has(correlationUUID)
-        );
         message.receiverFrameId = this.frameId;
         if (
             message.execute != "connect" &&
@@ -468,36 +449,62 @@ const CoCreateSocketClient = {
             }
         }
 
-        if (message.broadcastClient && isBrowser)
-            this.broadcastLocalMessage(message).catch((error) => {
-                console.error("Failed to broadcast local socket message", error);
-            });
-
-        const isSender =
-            message.clientId === this.clientId &&
-            message.frameId === this.frameId;
-        if (
-            message.execute === "connect" ||
-            !isSender ||
-            message.broadcastSender !== false
-        ) {
-            if (!hasOutstandingRequest) await this.dispatchModule(message);
-            if (typeof message.execute === "string") this.emit(message.execute, message);
-        }
+        await receiveMessage(message, {
+            pendingRequests: this.pendingRequests,
+            emit: (event, payload) => this.emit(event, payload),
+            onCorrelated: uuid => {
+                if (this.deferActive) this.resumeDeferred(uuid);
+            },
+            beforeProcess: payload => {
+                if (payload.broadcastClient && isBrowser)
+                    return this.broadcastLocalMessage(payload).catch(error => {
+                        console.error("Failed to broadcast local socket message", error);
+                    });
+            },
+            shouldProcess: payload => payload.execute === "connect" ||
+                payload.clientId !== this.clientId ||
+                payload.frameId !== this.frameId ||
+                payload.broadcastSender !== false,
+            execute: async (moduleName, payload) => {
+                return this.dispatchModule(payload, moduleName);
+            },
+            respond: response => this.sendResponse(socket, response)
+        });
     },
 
-    async dispatchModule(message) {
-        if (typeof message?.execute !== "string") return;
-        const moduleName = message.execute.split(".")[0];
+    async dispatchModule(message, moduleName = message?.execute?.split(".")[0]) {
+        if (typeof moduleName !== "string") return undefined;
         const CoCreate = isBrowser ? window.CoCreate : globalThis.CoCreate;
         const module = CoCreate?.[moduleName];
-        if (!module) return;
+        if (!module) {
+            if (message?.uuid) throw new Error(`No CoCreate module handles ${message.execute}.`);
+            return undefined;
+        }
 
         if (typeof module.execute === "function") {
-            await module.execute(message, { send: true });
+            return module.execute(message, { send: true });
         } else if (typeof module.send === "function") {
-            await module.send(message);
+            return module.send(message);
         }
+        if (message?.uuid) throw new Error(`CoCreate module ${moduleName} cannot execute messages.`);
+        return undefined;
+    },
+
+    async sendResponse(socket, response) {
+        if (!socket || socket.readyState !== 1) throw new Error("Socket connection is not open for the response.");
+        const payload = {
+            ...response,
+            clientId: this.clientId,
+            frameId: this.frameId
+        };
+        delete payload.status;
+        delete payload.receiverFrameId;
+        delete payload.broadcast;
+        delete payload.broadcastClient;
+        delete payload.broadcastSender;
+        await sendSocketSegments(socket, encodeSegments(payload, { operators: true }), {
+            frameSize: getSocketFrameSize(config.get("socket.chunkSize"))
+        });
     },
 
     emit(event, data) {
@@ -557,13 +564,13 @@ const CoCreateSocketClient = {
         }
     },
 
-    send(data = {}) {
+    send(data = {}, options = {}) {
         return new Promise((resolve, reject) => {
-            this.prepareAndSend(data, resolve, reject).catch(reject);
+            this.prepareAndSend(data, resolve, reject, options).catch(reject);
         });
     },
 
-    async prepareAndSend(data, resolve, reject) {
+    async prepareAndSend(data, resolve, reject, options = {}) {
         data.clientId = this.clientId;
         data.frameId = this.frameId;
 
@@ -585,11 +592,11 @@ const CoCreateSocketClient = {
         if (!data.room) delete data.room;
 
         const UUID = data.uuid;
-        if (this.messageEvents.has(UUID)) {
+        if (this.pendingRequests.has(UUID)) {
             reject(new Error(`A Socket request with UUID ${UUID} is already pending.`));
             return;
         }
-        this.addListener(UUID, resolve, reject);
+        this.addListener(UUID, resolve, reject, options.timeoutMs);
         this.pendingMessages.set(UUID, data);
         if (this.deferActive && isApplicationMessage(data)) {
             delete data.status;
@@ -607,6 +614,7 @@ const CoCreateSocketClient = {
             this.rejectPendingMessage(UUID, error);
             return;
         }
+        if (!this.pendingRequests.has(UUID)) return;
         if (!sent) {
             data.status = "queued";
             this.messageQueue.set(UUID, data);
@@ -767,30 +775,38 @@ const CoCreateSocketClient = {
     },
 
     rejectPendingMessage(uuid, error) {
-        const handler = this.messageEventHandlers.get(uuid);
+        const pending = this.pendingRequests.get(uuid);
+        const handler = pending?.listener;
         if (handler) this.off(uuid, handler);
-        const reject = this.messageRejects.get(uuid);
-        this.messageEvents.delete(uuid);
-        this.messageRejects.delete(uuid);
-        this.messageEventHandlers.delete(uuid);
+        clearTimeout(pending?.timer);
+        const reject = pending?.reject;
+        this.pendingRequests.delete(uuid);
         this.pendingMessages.delete(uuid);
         this.messageQueue.delete(uuid);
         this.removeDeferred(uuid);
         reject?.(error);
     },
 
-    addListener(UUID, resolve, reject) {
-        this.messageEvents.set(UUID, resolve);
-        this.messageRejects.set(UUID, reject);
+    addListener(UUID, resolve, reject, timeoutMs = 0) {
+        if (this.pendingRequests.has(UUID))
+            throw new Error(`A Socket request with UUID ${UUID} is already pending.`);
+        let timer;
         const listener = data => {
-            this.messageEvents.delete(UUID);
-            this.messageRejects.delete(UUID);
-            this.messageEventHandlers.delete(UUID);
+            clearTimeout(timer);
+            this.pendingRequests.delete(UUID);
             this.pendingMessages.delete(UUID);
             resolve(data);
         };
-        this.messageEventHandlers.set(UUID, listener);
+        this.pendingRequests.set(UUID, { resolve, reject, listener, timer: null });
         this.once(UUID, listener);
+        if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+            timer = setTimeout(() => {
+                this.rejectPendingMessage(UUID, new Error(
+                    `Socket request ${UUID} timed out after ${timeoutMs} ms.`
+                ));
+            }, timeoutMs);
+            this.pendingRequests.get(UUID).timer = timer;
+        }
     },
 
     reconnect(config, socket) {

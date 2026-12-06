@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { SocketClient } from "../../src/client/index.js";
+import { decodeSegments } from "@cocreate/coson";
+import { receiveSocketSegment, releaseSocketSegments } from "../../src/transport.js";
 
 test("shared UUID listeners correlate concurrent responses and clean themselves up", async () => {
     const ids = ["socket-response-a", "socket-response-b"];
@@ -15,9 +17,33 @@ test("shared UUID listeners correlate concurrent responses and clean themselves 
         { uuid: ids[1], value: "second" }
     ]);
     for (const id of ids) {
-        assert.equal(SocketClient.messageEvents.has(id), false);
-        assert.equal(SocketClient.messageEventHandlers.has(id), false);
+        assert.equal(SocketClient.pendingRequests.has(id), false);
     }
+});
+
+test("client responses correlate before module execution or path publication", async t => {
+    const previous = globalThis.CoCreate;
+    let executions = 0;
+    let publications = 0;
+    const id = "client-correlated-response";
+    const published = () => { publications++; };
+    globalThis.CoCreate = { db: { execute: async () => { executions++; } } };
+    SocketClient.on("db.object.read", published);
+    t.after(() => {
+        SocketClient.off("db.object.read", published);
+        if (previous === undefined) delete globalThis.CoCreate;
+        else globalThis.CoCreate = previous;
+    });
+    const pending = new Promise((resolve, reject) => SocketClient.addListener(id, resolve, reject));
+
+    await SocketClient.Message({}, {
+        execute: "db.object.read", uuid: id, response: true,
+        clientId: "server", frameId: "server-frame"
+    });
+    assert.equal((await pending).uuid, id);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(executions, 0);
+    assert.equal(publications, 0);
 });
 
 test("incoming module execution and full-path event emission are independent", async t => {
@@ -35,7 +61,6 @@ test("incoming module execution and full-path event emission are independent", a
 
     await SocketClient.Message({}, {
         execute: "example.object.update",
-        uuid: "unmatched-response",
         clientId: "remote",
         frameId: "remote-frame"
     });
@@ -61,6 +86,69 @@ test("custom event paths emit even when no CoCreate module exists", async t => {
     assert.deepEqual(seen, ["custom.signal"]);
 });
 
+test("client sender suppression still honors the broadcastSender filter", async t => {
+    const previous = globalThis.CoCreate;
+    let executed = 0;
+    let emitted = 0;
+    const listener = () => { emitted++; };
+    globalThis.CoCreate = { echo: { execute: () => { executed++; } } };
+    SocketClient.on("echo.self", listener);
+    t.after(() => {
+        SocketClient.off("echo.self", listener);
+        if (previous === undefined) delete globalThis.CoCreate;
+        else globalThis.CoCreate = previous;
+    });
+
+    await SocketClient.Message({}, {
+        execute: "echo.self", clientId: SocketClient.clientId,
+        frameId: SocketClient.frameId, broadcastSender: false
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(executed, 0);
+    assert.equal(emitted, 0);
+
+    await SocketClient.Message({}, {
+        execute: "echo.self", clientId: SocketClient.clientId,
+        frameId: SocketClient.frameId, broadcastSender: true
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(executed, 1);
+    assert.equal(emitted, 1);
+});
+
+test("server-initiated client requests return module results on the originating connection", async t => {
+    const previous = globalThis.CoCreate;
+    const frames = [];
+    const socket = { readyState: 1, send(frame) { frames.push(frame); } };
+    const seen = [];
+    const listener = message => seen.push(message.execute);
+    globalThis.CoCreate = {
+        browser: { execute: async () => ({ success: true, result: "client-result" }) }
+    };
+    SocketClient.on("browser.query", listener);
+    t.after(() => {
+        SocketClient.off("browser.query", listener);
+        if (previous === undefined) delete globalThis.CoCreate;
+        else globalThis.CoCreate = previous;
+    });
+
+    await SocketClient.Message(socket, {
+        execute: "browser.query",
+        uuid: "server-request-1",
+        clientId: "server",
+        frameId: "server-frame"
+    });
+    await new Promise(resolve => setImmediate(resolve));
+
+    const complete = receiveSocketSegment(socket, frames[0], false);
+    const response = decodeSegments(complete, { operators: true });
+    releaseSocketSegments(socket, complete);
+    assert.equal(response.uuid, "server-request-1");
+    assert.equal(response.response, true);
+    assert.equal(response.result, "client-result");
+    assert.deepEqual(seen, ["browser.query"]);
+});
+
 test("failed pending requests remove their shared one-time UUID listener", async () => {
     const id = "socket-response-failed";
     const pending = new Promise((resolve, reject) => SocketClient.addListener(id, resolve, reject));
@@ -68,6 +156,49 @@ test("failed pending requests remove their shared one-time UUID listener", async
     SocketClient.rejectPendingMessage(id, failure);
 
     await assert.rejects(pending, failure);
-    assert.equal(SocketClient.messageEvents.has(id), false);
-    assert.equal(SocketClient.messageEventHandlers.has(id), false);
+    assert.equal(SocketClient.pendingRequests.has(id), false);
+});
+
+test("client send timeouts clear request and deferred state", async () => {
+    const id = "socket-response-timeout";
+    const transmit = SocketClient.transmit;
+    SocketClient.transmit = async () => true;
+    try {
+        await assert.rejects(
+            SocketClient.send({
+                execute: "example.timeout",
+                uuid: id,
+                organizationId: "timeout-org"
+            }, { timeoutMs: 5 }),
+            /timed out/
+        );
+        assert.equal(SocketClient.pendingRequests.has(id), false);
+        assert.equal(SocketClient.pendingMessages.has(id), false);
+        assert.equal(SocketClient.messageQueue.has(id), false);
+        assert.equal(SocketClient.deferredMessages.has(id), false);
+    } finally {
+        SocketClient.transmit = transmit;
+    }
+});
+
+test("client timeout does not requeue a transmission that completes late", async () => {
+    const id = "socket-response-late-transmit";
+    const transmit = SocketClient.transmit;
+    SocketClient.transmit = () => new Promise(resolve => setTimeout(() => resolve(false), 20));
+    try {
+        await assert.rejects(
+            SocketClient.send({
+                execute: "example.timeout",
+                uuid: id,
+                organizationId: "timeout-org"
+            }, { timeoutMs: 5 }),
+            /timed out/
+        );
+        await new Promise(resolve => setTimeout(resolve, 25));
+        assert.equal(SocketClient.pendingRequests.has(id), false);
+        assert.equal(SocketClient.messageQueue.has(id), false);
+        assert.equal(SocketClient.pendingMessages.has(id), false);
+    } finally {
+        SocketClient.transmit = transmit;
+    }
 });

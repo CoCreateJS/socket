@@ -65,8 +65,8 @@ for (const denied of [false, true]) {
                 requests.push(request);
                 sendEncoded(socket, {
                     ...request, broadcastSender: false,
-                    ...(denied ? { error: 'read denied' } : { object: [{ _id: 'local-test', file: 'binary[0]', binary: [{ $Uint8Array: new Uint8Array([4, 5, 6]) }] }] })
-                }, { operators: false });
+                    ...(denied ? { error: 'read denied' } : { object: [{ _id: 'local-test', file: new Uint8Array([4, 5, 6]) }] })
+                }, { operators: true });
             });
         });
         const pending = SocketClient.send({

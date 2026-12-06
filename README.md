@@ -310,5 +310,14 @@ This software is dual-licensed under the GNU Affero General Public License versi
 - **Commercial Use:** Commercial users must obtain a commercial license. Commercial licenses are available when signing up for an API key through the CoCreate platform.
 # Socket Client event dispatch
 
-Socket Client handles UUID correlation, module execution, and application event emission as separate steps. A matching outstanding UUID is resolved through a one-time listener in `@cocreate/events/core`; an unmatched UUID does not count as a response. If there is no matching pending request, Socket routes by the first segment of `message.execute` and invokes the module's `execute()` or `send()` method. It then emits the complete `message.execute` string through CoCreate Events independently, so registering an event listener does not suppress module execution. Event names match exactly; dots do not create module-prefix event matches. UUID response events and native socket lifecycle events are no longer implemented with browser `CustomEvent` or Node `process.emit()`.
+Socket Client and Socket Server share the same receive order: correlate an outstanding UUID first; otherwise execute the module named by the first segment of `execute`, then emit the complete execution path through `@cocreate/events/core`. Event subscriptions do not suppress module execution, and dotted event names match exactly.
 
+Client `send(data)` and server `request(data, options)` register a one-time UUID listener before transmission. A module result returns over the originating socket with the request UUID. Both APIs accept an optional `timeoutMs`; failed sends, timeouts, and responses remove the pending UUID listener. Messages without UUIDs are publications or one-way operations and do not create response state. Socket authentication, authorization, routing, queuing, and transport remain active around this lifecycle.
+
+
+```js
+const result = await server.socket.request({
+  execute: "browser.query",
+  clientId: "client-uuid"
+}, { timeoutMs: 10000 });
+```

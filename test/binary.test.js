@@ -100,13 +100,13 @@ test('Socket Server reassembles and preserves operators and binary sections', as
     await sendSocketSegments(transport, encodeSegments(value, { operators: true }));
     assert.equal(received.length, 1);
     assert.deepEqual(received[0].created, { $date: 1234 });
-    assert.equal(received[0].object.value, value.object.value);
+    assert.equal(received[0].object[0].value, value.object[0].value);
     assert.equal(received[0].object[0].image, 'binary[0]');
-    assert.deepEqual(received[0].object[0].binary[0].$Uint8Array, value.object[0].image);
+    assert.deepEqual(received[0].binary[0].$Uint8Array, value.object[0].image);
     assert.equal(received[0].object[0].preview, 'binary[1]');
-    assert.deepEqual(received[0].object[0].binary[1].$Uint16Array, new Uint8Array(value.object[0].preview.buffer));
+    assert.deepEqual(received[0].binary[1].$Uint16Array, new Uint8Array(value.object[0].preview.buffer));
     assert.equal(received[0].object[0].large, 'binary[2]');
-    assert.deepEqual(received[0].object[0].binary[2].$Uint8Array, value.object[0].large);
+    assert.deepEqual(received[0].binary[2].$Uint8Array, value.object[0].large);
     let forwarded = received[0];
     for (let i = 0; i < 2; i++) {
         forwarded = decode(encode(forwarded, { operators: false }), { operators: false });

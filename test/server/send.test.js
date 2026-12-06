@@ -181,9 +181,9 @@ test('Socket dispatch preserves DB methods through authorization and delivery', 
         check: async data => { checked.push(data.execute); return true; }
     };
     f.manager.server.db.execute = async (request, options) => {
-        assert.deepEqual(options, { send: true });
+        assert.deepEqual(options, { send: false, socket });
         requests.push(request);
-        await f.manager.send({ ...request, success: true, awareness: ['record'], object: [{ uuid: 'record' }] });
+        return { ...request, success: true, awareness: ['record'], object: [{ uuid: 'record' }] };
     };
 
     await f.manager.Message(socket, {

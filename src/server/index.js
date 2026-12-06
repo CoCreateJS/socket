@@ -20,12 +20,14 @@
 // you must obtain a commercial license from CoCreate LLC.
 // For details, visit <https://CoCreateJS.com/licenses/> or contact us at sales@CoCreateJS.com.
 
-import { EventEmitter } from 'node:events';
 import { WebSocket, WebSocketServer } from 'ws';
 import { URL } from 'node:url';
+import { uuid as createUUID } from '@cocreate/utils';
 import { addAwareness, clearAwareness, getAwareness, removeAwareness } from '@cocreate/utils/awareness';
 import { encodeSegments, decode, decodeSegments } from '@cocreate/coson';
 import { getSocketFrameSize, sendSocketSegments, receiveSocketSegment, releaseSocketSegments, clearSocketSegments } from '../transport.js';
+import { on as eventsOn, once as eventsOnce, off as eventsOff, emit as eventsEmit } from '@cocreate/events/core';
+import { receiveMessage } from '../receive.js';
 
 const defaultSocketConfig = { defer: { memory: { on: 85, off: 80 }, duration: 3000 } };
 const socketProtocolExecutes = new Set(['connect', 'disconnect', 'defer', 'heartbeat', 'ping', 'pong', 'Access Denied']);
@@ -49,13 +51,12 @@ function isApplicationMessage(data) {
  * @public
  * @environment server
  */
-export class SocketServer extends EventEmitter {
+export class SocketServer {
     constructor(server, socketConfig = defaultSocketConfig) {
-        super();
-
         // Cache reference to primary server process manager - Must be defined
         this.server = server;
         this.serverId = server.id;
+        this.pendingRequests = new Map();
         this.config = socketConfig;
         this.deferConfig = socketConfig.defer || {};
         this.isDeferActive = false;
@@ -123,6 +124,11 @@ export class SocketServer extends EventEmitter {
             });
         }, 30000);
     }
+
+    on(event, listener) { eventsOn(event, listener); return this; }
+    once(event, listener) { eventsOnce(event, listener); return this; }
+    off(event, listener) { eventsOff(event, listener); return this; }
+    emit(event, payload) { return eventsEmit(event, payload); }
 
     close() {
         clearInterval(this.heartbeatInterval);
@@ -828,6 +834,7 @@ export class SocketServer extends EventEmitter {
 
     async Message(socket, data) {
         try {
+            this.pendingRequests ||= new Map();
             const organizationId = socket.organizationId;
 
 
@@ -912,25 +919,101 @@ export class SocketServer extends EventEmitter {
                 if (authorized.authorized) data = authorized.authorized;
             } // End of Authorization Block
 
-            const moduleName = data.execute?.split(".")[0];
-            // Dispatch built-in services directly; registered application execute operations use server.on().
-            if (this.server[moduleName]) {
-                if (typeof this.server[moduleName].execute === "function") {
-                    await this.server[moduleName].execute(data, { send: true });
-                } else if (typeof this.server[moduleName].send === "function") {
-                    await this.server[moduleName].send(data);
-                } else {
-                    this.server.emit(moduleName, data);
-                }
-            } else if (data.execute === "crdt" || data.execute === "cursor") {
-                this.server.send(data);
-            } else {
-                this.server.emit(data.execute, data);
-            }
+            Object.defineProperty(data, Symbol.for("cocreate.socket.routed"), { value: true });
+            await receiveMessage(data, {
+                pendingRequests: this.pendingRequests,
+                emit: (event, payload) => this.emit(event, payload),
+                execute: async (moduleName, payload) => {
+                    if (payload.execute === "crdt" || payload.execute === "cursor") {
+                        await this.server.send(payload);
+                        return undefined;
+                    }
+                    const module = this.server[moduleName];
+                    if (typeof module?.execute === "function") {
+                        // Agent's second argument is a callback, while DB,
+                        // Workflow and Notification use the send option object.
+                        if (moduleName === "agent") return module.execute(payload);
+                        return module.execute(payload, { send: false, socket });
+                    }
+                    if (typeof module?.send === "function")
+                        return module.send(payload);
+                    if (typeof module === "function")
+                        return module(payload, { socket });
+                    if (payload.uuid)
+                        throw new Error("No server module can execute " + payload.execute + ".");
+                    return undefined;
+                },
+                respond: response => this.send({
+                    ...response,
+                    socketId: socket.id,
+                    clientId: socket.clientId,
+                    organizationId: socket.organizationId,
+                    broadcast: false,
+                    broadcastClient: false,
+                    broadcastSender: false
+                })
+            });
 
         } catch (e) {
             console.log(e);
         }
+    }
+
+    async request(data, { timeoutMs = 0, ...sendOptions } = {}) {
+        const payload = { ...data, uuid: data?.uuid || createUUID() };
+        const { uuid } = payload;
+        if (this.pendingRequests.has(uuid))
+            throw new Error(`A Socket request with UUID ${uuid} is already pending.`);
+
+        let timer;
+        let cleanup;
+        const response = new Promise((resolve, reject) => {
+            const listener = value => {
+                cleanup();
+                resolve(value);
+            };
+            const expectedSocketId = payload.socketId;
+            const expectedClientId = payload.clientId;
+            this.pendingRequests.set(uuid, {
+                listener,
+                accept: value =>
+                    (!expectedSocketId || value.socketId === expectedSocketId) &&
+                    (!expectedClientId ||
+                        (Array.isArray(expectedClientId)
+                            ? expectedClientId.includes(value.clientId)
+                            : value.clientId === expectedClientId))
+            });
+            this.once(uuid, listener);
+            cleanup = () => {
+                clearTimeout(timer);
+                eventsOff(uuid, listener);
+                this.pendingRequests.delete(uuid);
+            };
+            if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+                timer = setTimeout(() => {
+                    cleanup();
+                    reject(new Error(`Socket request ${uuid} timed out after ${timeoutMs} ms.`));
+                }, timeoutMs);
+            }
+        });
+        // The timeout can fire while transport writes are still pending.
+        response.catch(() => {});
+
+        const sent = Symbol("socket-request-sent");
+        const transmission = Promise.resolve()
+            .then(() => this.send(payload, { ...sendOptions, returnRecipients: true }))
+            .then(recipients => {
+                if (!recipients?.length)
+                    throw new Error("No Socket recipients for request " + uuid + ".");
+                return sent;
+            });
+        try {
+            await Promise.race([transmission, response.then(() => sent)]);
+        } catch (error) {
+            cleanup();
+            throw error;
+        }
+        return response;
     }
 
     async send(data, options = { operators: false }) {
@@ -1070,6 +1153,7 @@ export class SocketServer extends EventEmitter {
         }
 
         this.server.emit("notification", { sent });
+        return options.returnRecipients ? sent : undefined;
     }
 
     // Helper to send payloads safely on valid connections without throwing frame failures
