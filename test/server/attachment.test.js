@@ -11,21 +11,20 @@ test('SocketServer attaches upgrades only after the consumer assigns its applica
     const socket = new SocketServer(server, undefined, { deferAttach: true });
 
     assert.equal(server.http, undefined);
-    assert.equal(server.https, undefined);
 
-    server.http = new EventEmitter();
-    server.https = new EventEmitter();
+    server.http = {
+        80: new EventEmitter(),
+        443: Object.assign(new EventEmitter(), { secure: true })
+    };
     server.socket = socket;
     server.socket.attach();
 
-    assert.deepEqual(server.http.listeners('upgrade'), [socket.upgradeWs]);
-    assert.deepEqual(server.https.listeners('upgrade'), [socket.upgradeWss]);
+    assert.deepEqual(server.http[80].listeners('upgrade'), [socket.upgradeWs]);
+    assert.deepEqual(server.http[443].listeners('upgrade'), [socket.upgradeWss]);
     socket.close();
-    server.http.off('upgrade', socket.upgradeWs);
-    server.https.off('upgrade', socket.upgradeWss);
 
     const defaultSocket = new SocketServer(server);
-    assert.deepEqual(server.http.listeners('upgrade'), [defaultSocket.upgradeWs]);
-    assert.deepEqual(server.https.listeners('upgrade'), [defaultSocket.upgradeWss]);
+    assert.deepEqual(server.http[80].listeners('upgrade'), [defaultSocket.upgradeWs]);
+    assert.deepEqual(server.http[443].listeners('upgrade'), [defaultSocket.upgradeWss]);
     defaultSocket.close();
 });

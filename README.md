@@ -96,7 +96,7 @@ The native `storage` event fires in the other same-origin contexts, not in the c
 
 ### Attach Socket Server to a Node listener
 
-The caller creates the Node HTTP or HTTPS server and chooses its bind address and port with `listen()`. Socket Server attaches a WebSocket `upgrade` handler to each listener supplied in the CoCreate server context (`server.http` for `ws://`, `server.https` for `wss://`).
+The caller creates port-keyed native HTTP and HTTPS servers. Socket Server attaches a WebSocket `upgrade` handler to each `server.http[port]` instance, choosing `ws://` or `wss://` from the server's secure flag. Listener startup remains with the consuming server lifecycle.
 
 For a CoCreate server that already has its listeners configured:
 

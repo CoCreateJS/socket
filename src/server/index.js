@@ -87,8 +87,7 @@ export class SocketServer {
 
         this.upgradeWss = this._upgradeWss.bind(this);
         this.upgradeWs = this._upgradeWs.bind(this);
-        this.attachedHttp = null;
-        this.attachedHttps = null;
+        this.attachedServers = new Map();
         if (!deferAttach) this.attach();
 
         // Hook up process-level events to allow other modules (Telemetry, CoCreateServer) to invoke evictions
@@ -132,17 +131,18 @@ export class SocketServer {
 
     close() {
         clearInterval(this.heartbeatInterval);
+        for (const [listener, handler] of this.attachedServers) listener.off('upgrade', handler);
+        this.attachedServers.clear();
         this.wss.close();
     }
 
     attach() {
-        if (this.server.https && this.attachedHttps !== this.server.https) {
-            this.server.https.on("upgrade", this.upgradeWss);
-            this.attachedHttps = this.server.https;
-        }
-        if (this.server.http && this.attachedHttp !== this.server.http) {
-            this.server.http.on("upgrade", this.upgradeWs);
-            this.attachedHttp = this.server.http;
+        for (const [port, listener] of Object.entries(this.server.http || {})) {
+            if (!/^\d+$/.test(port) || typeof listener?.on !== 'function') continue;
+            if (this.attachedServers.has(listener)) continue;
+            const handler = listener.secure ? this.upgradeWss : this.upgradeWs;
+            listener.on('upgrade', handler);
+            this.attachedServers.set(listener, handler);
         }
         return this;
     }
