@@ -207,7 +207,9 @@ For each selected client, the server attempts its connected sockets in order and
 
 ## Authorization
 
-When authentication is configured, the connection token is decoded and a successfully authenticated socket receives `socket.userId`. When authorization is configured, incoming messages are checked before dispatch and outgoing messages are checked once per selected client before a socket write is attempted.
+When authentication is configured, the handshake passes its token separately to `server.authenticate.execute(payload, token, socket)`. A verified `payload.userId` becomes `socket.userId`; Socket Server checks `socket.expires` while the connection remains active. When authorization is configured, incoming messages are checked before dispatch and outgoing messages are checked once per selected client before a socket write is attempted.
+
+Session replacement and sign-out use the existing organization worker and mesh routes to invalidate matching client sockets. A sign-out keeps its requesting socket open for the response while clearing its authenticated identity.
 
 Incoming messages receive trusted `userId`, `socketId`, `clientId`, `organizationId`, and `host` values from the connection. A `socket` payload field has no transport meaning and is preserved as ordinary application data. Authorization receives the authenticated user separately. Requests remain scoped to the connection's organization; a storage authorization failure does not redirect the request to platform storage.
 

@@ -273,25 +273,27 @@ export class SocketServer extends EventEmitter {
                 ) {
                     const authService = self.authenticate;
                     if (authService) {
-                        const { userId, expires } =
-                            await authService.read({
-                                organizationId, host: socket.host,
-                                userId: options.userId,
-                                clientId: socket.clientId, token: options.token
-                            });
+                        const payload = {
+                            ...options,
+                            organizationId,
+                            host: socket.host,
+                            userId: options.userId,
+                            clientId: socket.clientId,
+                            socketId: socket.id
+                        };
+                        delete payload.token;
+                        await authService.execute(payload, options.token, socket);
                         const userStatus = {
                             socket,
                             execute: "userStatus",
                             host: socket.host,
-                            userId: options.userId,
-                            clientId: options.clientId,
+                            clientId: socket.clientId,
                             userStatus: "off",
                             organizationId
                         };
-                        if (userId) {
-                            options.userId = userId;
-                            socket.userId = userId;
-                            socket.expires = Date.parse(expires);
+                        if (payload.userId) {
+                            options.userId = payload.userId;
+                            userStatus.userId = payload.userId;
                             userStatus.userStatus = "on";
                             self.server.emit("notification.user", socket);
                         }
@@ -510,6 +512,18 @@ export class SocketServer extends EventEmitter {
         } catch (error) {
             console.error("[SocketServer] Error in get execute:", error);
             return new Map();
+        }
+    }
+
+    invalidateClientSession({ organizationId, clientId, userId, preserveSocketId, clearPreservedSocket = false } = {}) {
+        const sockets = this.organizations.get(organizationId)?.clients?.get(clientId);
+        for (const socket of [...(sockets?.values() || [])]) {
+            if (userId && socket.userId !== userId) continue;
+            if (socket.id === preserveSocketId) {
+                if (clearPreservedSocket) socket.userId = socket.expires = null;
+                continue;
+            }
+            if (socket.userId) this.delete(socket.id);
         }
     }
 
@@ -922,6 +936,11 @@ export class SocketServer extends EventEmitter {
     async send(data, options = { operators: false }) {
         data = { ...data };
         this.registerAwareness(data);
+
+        if (data.execute === 'socket.session.invalidate') {
+            this.invalidateClientSession(data);
+            return;
+        }
 
         if (data.execute === 'organization.balance') {
             this.setOrganizationBalance(data, { propagate: false });
