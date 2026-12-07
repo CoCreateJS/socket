@@ -51,9 +51,6 @@
     "@cocreate/utils": "^2.0.3",
     "@cocreate/coson": "^1.0.0"
   },
-  "devDependencies": {
-    "cbor-x": "^1.6.9"
-  },
   "exports": {
     ".": {
       "browser": "./src/client.js",
