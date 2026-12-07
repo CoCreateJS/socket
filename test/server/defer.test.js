@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { SocketServer } from '../../src/server/index.js';
+import { SocketServer } from '../../src/server.js';
 import { encodeSegments, decodeSegments } from '@cocreate/coson';
-import { receiveSocketSegment, releaseSocketSegments, sendSocketSegments } from '../../src/transport.js';
+import { receiveSocketSegment, releaseSocketSegments, sendSocketSegments } from '../../src/core/transport.js';
 
 test('server defers app messages at the configured memory threshold and resumes below off', async () => {
     const processed = [];

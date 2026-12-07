@@ -1,2 +1,2 @@
-export { default, default as SocketClient } from './client/index.js';
-export { SocketServer } from './server/index.js';
+export { default, default as SocketClient } from './client.js';
+export { SocketServer } from './server.js';

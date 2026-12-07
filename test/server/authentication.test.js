@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import authenticate from '../../../authenticate/src/index.js';
-import { SocketServer } from '../../src/server/index.js';
+import { SocketServer } from '../../src/server.js';
 
 function fixture(record) {
     const events = [];

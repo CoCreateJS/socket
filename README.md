@@ -36,7 +36,7 @@ For complete API references, protocol event schemas, configuration guides, and e
 
 ## Client and server exports
 
-This package now contains both implementations under `src/client/` and `src/server/`. Both roles share one package and retain their own transport lifecycle.
+This package now contains both implementations in `src/client.js` and `src/server.js`, sharing the internal transport in `src/core/`. Both roles share one package and retain their own transport lifecycle.
 
 ```js
 import { SocketServer, SocketClient } from "@cocreate/socket";
@@ -71,7 +71,9 @@ Socket encodes payloads with CoSON (`@cocreate/coson`). The CoSON frame contains
 
 The browser client encodes and decodes with `{ operators: true }`, so supported native JavaScript types are reconstructed for client code. Socket Server explicitly decodes with `{ operators: false }`: it preserves non-binary operators and exposes raw binary sections through the root `$binary` container for application or AST processing. To forward an already prepared representation, pass `{ operators: false }` to `SocketServer.send(data, options)`; native server-created messages use the default `{ operators: true }`. Prepared binary envelopes require an ordinary object root with a non-empty root `$binary` array, as defined by CoSON.
 
-Operator execution, authorization, workflows, CRUD and selective reconstruction belong to application services or the AST engine. Socket owns connections, binary transport, chunking, reassembly and delivery.
+Operator execution, authorization, workflows, CRUD and selective reconstruction belong to application services or the AST engine. Socket Core owns Node WebSocket connections, binary transport, chunking, reassembly and delivery; browser clients continue to use the native WebSocket.
+
+On Node.js, Core's `sendEnvelope()` and `receiveEnvelope()` coordinate CoSON encoding, segmentation, WebSocket messages, reassembly and buffer release as one connection flow. Browser clients keep native WebSocket while using the same Socket segmentation transport.
 
 Set `socket.chunkSize` through CoCreate's existing configuration system in KiB. It defaults to `64` and accepts integer values from `16` through `1024`.
 
@@ -278,7 +280,7 @@ CoCreate Socket is maintained and funded by CoCreate and supported by the CoCrea
 
 ## Tests
 
-Tests are grouped by transport role under `test/server/` and `test/client/`.
+Tests cover Core framing and HTTP upgrade, Node and browser-style client interoperability, segmentation, backpressure, and the Socket client and server behavior under `test/`.
 
 ```bash
 npm test                # Both roles.

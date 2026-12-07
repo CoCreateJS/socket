@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { SocketServer } from '../../src/server/index.js';
+import { SocketServer } from '../../src/server.js';
 import { decodeSegments } from '@cocreate/coson';
-import { receiveSocketSegment, releaseSocketSegments } from '../../src/transport.js';
+import { receiveSocketSegment, releaseSocketSegments } from '../../src/core/transport.js';
 
 function fixture() {
     const manager = new EventEmitter();
@@ -178,7 +178,7 @@ test('Socket dispatch preserves DB methods through authorization and delivery', 
     const socket = f.socket('requester');
     const checked = [], requests = [];
     f.manager.authorize = {
-        check: async data => { checked.push(data.execute); return true; }
+        request: async data => { checked.push(data.execute); return { ...data, authorize: true }; }
     };
     f.manager.server.db.execute = async (request, options) => {
         assert.deepEqual(options, { send: false, socket });
@@ -208,9 +208,9 @@ test('incoming messages replace client-supplied identity with accepted socket va
     Object.assign(socket, { userId: 'trusted-user', host: 'trusted.example' });
     const received = [];
     f.manager.authorize = {
-        check: async (data, userId) => {
-            received.push({ data, userId });
-            return true;
+        request: async data => {
+            received.push({ data, userId: data.userId });
+            return { ...data, authorize: true };
         }
     };
     f.manager.on('api', data => received.push({ routed: data }));
@@ -242,9 +242,9 @@ test('incoming unauthenticated messages cannot retain a supplied user ID', async
     const socket = f.socket('anonymous-socket', 'anonymous-client');
     const received = [];
     f.manager.authorize = {
-        check: async (data, userId) => {
-            received.push({ data, userId });
-            return true;
+        request: async data => {
+            received.push({ data, userId: data.userId });
+            return { ...data, authorize: true };
         }
     };
     f.manager.on('api', data => received.push({ routed: data }));
@@ -276,13 +276,13 @@ test('activity records terminate their own logging flow', async () => {
     assert.equal(activities.length, 1, 'Activity writes do not generate more activity writes');
 });
 
-test('missing external storage keeps the request tenant-scoped and does not retry on the platform', async () => {
+test('authorization requests remain scoped to the accepted tenant', async () => {
     const f = fixture();
     const socket = f.socket('socket');
     const checked = [];
-    f.manager.authorize = { check: async data => {
+    f.manager.authorize = { request: async data => {
         checked.push({ organizationId: data.organizationId, database: data.database });
-        return { serverStorage: false };
+        return { ...data, authorize: true };
     } };
     let received;
     f.manager.on('db.object.read', data => { received = data; });
@@ -291,6 +291,5 @@ test('missing external storage keeps the request tenant-scoped and does not retr
     });
     assert.equal(received.organizationId, 'org');
     assert.equal(received.database, undefined);
-    assert.equal('replyOrganizationId' in received, false);
     assert.deepEqual(checked, [{ organizationId: 'org', database: undefined }]);
 });

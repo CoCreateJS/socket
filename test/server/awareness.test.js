@@ -5,10 +5,10 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
 import { createRuntime } from '../../../db/test-support/runtime.mjs';
-import { SocketServer } from '../../src/server/index.js';
+import { SocketServer } from '../../src/server.js';
 import { decodeSegments } from '@cocreate/coson';
 import { getAwareness } from '@cocreate/utils/awareness';
-import { receiveSocketSegment, releaseSocketSegments } from '../../src/transport.js';
+import { receiveSocketSegment, releaseSocketSegments } from '../../src/core/transport.js';
 
 const organizationId = '000000000000000000000001';
 const scope = { organizationId, storage: 'production', database: 'app', array: 'items' };

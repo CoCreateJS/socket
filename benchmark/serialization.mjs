@@ -1,7 +1,7 @@
 import { performance } from 'node:perf_hooks';
 import { encode as cborEncode, decode as cborDecode } from 'cbor-x';
 import { encode as cosonEncode, decode as cosonDecode } from '@cocreate/coson';
-import { SegmentReceiver, createFrames } from '@cocreate/utils/segments';
+import { SegmentReceiver, createFrames } from '../src/core/segments.js';
 
 const runs = Number(process.env.BENCH_RUNS || 300);
 const small = {

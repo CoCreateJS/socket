@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
-import { SocketServer } from '../../src/server/index.js';
+import { SocketServer } from '../../src/server.js';
 
 test('SocketServer attaches upgrades only after the consumer assigns its application servers', () => {
     const server = Object.assign(new EventEmitter(), {

@@ -20,14 +20,14 @@
 // you must obtain a commercial license from CoCreate LLC.
 // For details, visit <https://CoCreateJS.com/licenses/> or contact us at sales@CoCreateJS.com.
 
-import { WebSocket, WebSocketServer } from 'ws';
+import { WebSocket, WebSocketServer } from './core/index.js';
 import { URL } from 'node:url';
 import { uuid as createUUID } from '@cocreate/utils';
 import { addAwareness, clearAwareness, getAwareness, removeAwareness } from '@cocreate/utils/awareness';
 import { encodeSegments, decode, decodeSegments } from '@cocreate/coson';
-import { getSocketFrameSize, sendSocketSegments, receiveSocketSegment, releaseSocketSegments, clearSocketSegments } from '../transport.js';
+import { getSocketFrameSize, sendSocketSegments, receiveSocketSegment, releaseSocketSegments, clearSocketSegments } from './core/transport.js';
 import { on as eventsOn, once as eventsOnce, off as eventsOff, emit as eventsEmit } from '@cocreate/events/core';
-import { receiveMessage } from '../receive.js';
+import { receiveMessage } from './core/receive.js';
 
 const defaultSocketConfig = { defer: { memory: { on: 85, off: 80 }, duration: 3000 } };
 const socketProtocolExecutes = new Set(['connect', 'disconnect', 'defer', 'heartbeat', 'ping', 'pong', 'Access Denied']);
@@ -72,6 +72,7 @@ export class SocketServer {
         // Cache reference to primary server process manager - Must be defined
         this.server = server;
         this.serverId = server.id;
+        this.closing = false;
         this.pendingRequests = new Map();
         this.config = socketConfig;
         this.deferConfig = socketConfig.defer || {};
@@ -146,7 +147,10 @@ export class SocketServer {
     emit(event, payload) { return eventsEmit(event, payload); }
 
     close() {
+        this.closing = true;
         clearInterval(this.heartbeatInterval);
+        for (const organization of this.organizations.values()) clearTimeout(organization.debounce);
+        for (const user of this.users.values()) clearTimeout(user.debounce);
         for (const [listener, handler] of this.attachedServers) listener.off('upgrade', handler);
         this.attachedServers.clear();
         this.wss.close();
@@ -593,7 +597,7 @@ export class SocketServer {
                     // to gracefully handle page refreshes, cellular/Wi-Fi toggles, or fast disconnect-reconnect tunnels.
                     clearTimeout(organization.debounce);
 
-                    organization.debounce = setTimeout(() => {
+                    if (!this.closing) organization.debounce = setTimeout(() => {
                         const currentOrg = this.organizations.get(organizationId);
                         if (currentOrg && currentOrg.clients.size === 0) {
                             currentOrg.isRegistered = false;
@@ -627,7 +631,7 @@ export class SocketServer {
 
                 if (userSession.sockets.size === 0) {
                     clearTimeout(userSession.debounce);
-                    userSession.debounce = setTimeout(() => {
+                    if (!this.closing) userSession.debounce = setTimeout(() => {
                         this.users.delete(socket.userId);
                         this.server.emit("userStatus", {
                             socket,
@@ -818,18 +822,28 @@ export class SocketServer {
 
     async onMessage(socket, message, isBinary = true) {
         try {
-            const complete = receiveSocketSegment(socket, message, isBinary);
+            let complete;
+            try {
+                complete = typeof socket.receiveEnvelope === 'function'
+                    ? socket.receiveEnvelope(message, isBinary, { operators: false })
+                    : receiveSocketSegment(socket, message, isBinary);
+            } catch {
+                return this._safeSend(socket, { error: "Invalid binary payload" });
+            }
             if (!complete) return;
 
             let data;
             try {
-                data = complete.legacy
-                    ? decode(complete.legacy, { operators: false })
-                    : decodeSegments(complete, { operators: false });
+                data = Object.hasOwn(complete, 'value')
+                    ? complete.value
+                    : complete.legacy
+                        ? decode(complete.legacy, { operators: false })
+                        : decodeSegments(complete, { operators: false });
             } catch (err) {
                 return this._safeSend(socket, { error: "Invalid binary payload" });
             } finally {
-                releaseSocketSegments(socket, complete);
+                if (typeof socket.releaseEnvelope === 'function') socket.releaseEnvelope(complete);
+                else releaseSocketSegments(socket, complete);
             }
 
             if (this.isDeferActive && isApplicationMessage(data)) {
@@ -1168,9 +1182,10 @@ export class SocketServer {
     async _safeSend(socket, payload, options = { operators: false }) {
         try {
             if (socket && socket.readyState === WebSocket.OPEN) {
-                return await sendSocketSegments(socket, encodeSegments(payload, options), {
-                    frameSize: getSocketFrameSize(this.server.config.get('socket.chunkSize'))
-                });
+                const frameSize = getSocketFrameSize(this.server.config.get('socket.chunkSize'));
+                if (typeof socket.sendEnvelope === 'function')
+                    return await socket.sendEnvelope(payload, { ...options, frameSize });
+                return await sendSocketSegments(socket, encodeSegments(payload, options), { frameSize });
             }
         } catch (err) {
             console.error("[@cocreate/socket] Error safely writing to socket:", err);

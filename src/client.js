@@ -26,8 +26,8 @@ import { ObjectId, uid, uuid, getClientInfo } from "@cocreate/utils";
 import { on as sharedOn, once as sharedOnce, off as sharedOff, emit as sharedEmit } from "@cocreate/events/core";
 import { encodeSegments, decode, decodeSegments } from "@cocreate/coson";
 import config from "@cocreate/config";
-import { getSocketFrameSize, sendSocketSegments, receiveSocketSegment, releaseSocketSegments, clearSocketSegments } from "../transport.js";
-import { receiveMessage } from "../receive.js";
+import { getSocketFrameSize, sendSocketSegments, receiveSocketSegment, releaseSocketSegments, clearSocketSegments } from "./core/transport.js";
+import { receiveMessage } from "./core/receive.js";
 
 const isBrowser = typeof window !== "undefined";
 
@@ -52,8 +52,8 @@ async function getWebSocketClass() {
     if (isBrowser) {
         webSocketClass = window.WebSocket;
     } else {
-        const wsModule = await import("ws");
-        webSocketClass = wsModule.default || wsModule;
+        const core = await import(/* webpackIgnore: true */ "./core/index.js");
+        webSocketClass = core.WebSocket;
     }
     return webSocketClass;
 }
@@ -62,6 +62,33 @@ const socketsByUrl = new Map();
 const socketsById = new Map();
 const socketProtocolExecutes = new Set(["connect", "disconnect", "defer", "heartbeat", "ping", "pong", "Access Denied"]);
 const delay = 1000 + Math.floor(Math.random() * 3000);
+
+function sendEnvelope(socket, value, options, frameSize) {
+    if (typeof socket.sendEnvelope === 'function')
+        return socket.sendEnvelope(value, { ...options, frameSize });
+    return sendSocketSegments(socket, encodeSegments(value, options), { frameSize });
+}
+
+function receiveEnvelope(socket, frame, isBinary, operators) {
+    if (typeof socket.receiveEnvelope === 'function')
+        return socket.receiveEnvelope(frame, isBinary, { operators });
+    const complete = receiveSocketSegment(socket, frame, isBinary);
+    if (!complete) return null;
+    try {
+        complete.value = complete.legacy
+            ? decode(complete.legacy, { operators })
+            : decodeSegments(complete, { operators });
+        return complete;
+    } catch (error) {
+        releaseSocketSegments(socket, complete);
+        throw error;
+    }
+}
+
+function releaseEnvelope(socket, complete) {
+    if (typeof socket.releaseEnvelope === 'function') socket.releaseEnvelope(complete);
+    else releaseSocketSegments(socket, complete);
+}
 
 function isApplicationMessage(data) {
     return Boolean((data?.execute || data?.endpoint) &&
@@ -377,15 +404,13 @@ const CoCreateSocketClient = {
      */
     async onMessage(socket, frame, connection = {}) {
         try {
-            const complete = receiveSocketSegment(socket, frame, typeof frame !== "string");
+            const complete = receiveEnvelope(socket, frame, typeof frame !== "string", true);
             if (!complete) return;
             let message;
             try {
-                message = complete.legacy
-                    ? decode(complete.legacy, { operators: true })
-                    : decodeSegments(complete, { operators: true });
+                message = complete.value;
             } finally {
-                releaseSocketSegments(socket, complete);
+                releaseEnvelope(socket, complete);
             }
             if (message.execute === "defer") {
                 this.handleDefer(message);
@@ -503,9 +528,7 @@ const CoCreateSocketClient = {
         delete payload.broadcast;
         delete payload.broadcastClient;
         delete payload.broadcastSender;
-        await sendSocketSegments(socket, encodeSegments(payload, { operators: true }), {
-            frameSize: getSocketFrameSize(config.get("socket.chunkSize"))
-        });
+        await sendEnvelope(socket, payload, { operators: true }, getSocketFrameSize(config.get("socket.chunkSize")));
     },
 
     emit(event, data) {
@@ -636,9 +659,7 @@ const CoCreateSocketClient = {
             )) return false;
 
             delete data.status;
-            await sendSocketSegments(socket, encodeSegments(data, { operators: true }), {
-                frameSize: getSocketFrameSize(config.get('socket.chunkSize'))
-            });
+            await sendEnvelope(socket, data, { operators: true }, getSocketFrameSize(config.get('socket.chunkSize')));
             data.status = "sent";
             sent = true;
         }

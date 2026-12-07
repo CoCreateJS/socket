@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { SocketClient } from "../../src/client/index.js";
+import { SocketClient } from "../../src/client.js";
 import { decodeSegments } from "@cocreate/coson";
-import { receiveSocketSegment, releaseSocketSegments } from "../../src/transport.js";
+import { receiveSocketSegment, releaseSocketSegments } from "../../src/core/transport.js";
 
 test("shared UUID listeners correlate concurrent responses and clean themselves up", async () => {
     const ids = ["socket-response-a", "socket-response-b"];

@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { SocketServer } from "../../src/server/index.js";
-import { SocketClient } from "../../src/client/index.js";
+import { SocketServer } from "../../src/server.js";
+import { SocketClient } from "../../src/client.js";
 import { decodeSegments } from "@cocreate/coson";
-import { receiveSocketSegment, releaseSocketSegments } from "../../src/transport.js";
+import { receiveSocketSegment, releaseSocketSegments } from "../../src/core/transport.js";
 
 function serverFixture() {
     const server = Object.create(SocketServer.prototype);

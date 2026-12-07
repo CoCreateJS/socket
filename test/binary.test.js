@@ -2,9 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import Config from '@cocreate/config';
 import { encode, decode, encodeSegments } from '@cocreate/coson';
-import { SegmentReceiver, createFrames } from '@cocreate/utils/segments';
-import { clearSocketSegments, getSocketFrameSize, sendSocketSegments } from '../src/transport.js';
-import { SocketServer } from '../src/server/index.js';
+import { SegmentReceiver, createFrames } from '../src/core/segments.js';
+import { clearSocketSegments, getSocketFrameSize, sendSocketSegments } from '../src/core/transport.js';
+import { SocketServer } from '../src/server.js';
 
 test('binary serialization preserves nested application values and binary types', () => {
     const value = {

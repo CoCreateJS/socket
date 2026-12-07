@@ -49,20 +49,24 @@
     "@cocreate/events": "^4.0.0",
     "@cocreate/config": "^2.0.2",
     "@cocreate/utils": "^2.0.3",
-    "@cocreate/coson": "^1.0.0",
-    "ws": "^8.21.1"
+    "@cocreate/coson": "^1.0.0"
   },
   "devDependencies": {
     "cbor-x": "^1.6.9"
   },
   "exports": {
     ".": {
-      "browser": "./src/client/index.js",
+      "browser": "./src/client.js",
       "default": "./src/index.js"
     },
-    "./server": "./src/server/index.js",
-    "./client": "./src/client/index.js",
-    "./transport": "./src/transport.js"
+    "./server": "./src/server.js",
+    "./client": "./src/client.js",
+    "./transport": "./src/core/transport.js",
+    "./core": "./src/core/index.js",
+    "./core/transport": "./src/core/transport.js",
+    "./core/segments": "./src/core/segments.js",
+    "./core/receive": "./src/core/receive.js",
+    "./segments": "./src/core/segments.js"
   },
-  "browser": "./src/client/index.js"
+  "browser": "./src/client.js"
 }

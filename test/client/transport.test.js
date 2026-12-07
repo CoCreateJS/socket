@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { WebSocketServer } from 'ws';
-import { SocketClient } from '../../src/client/index.js';
+import { WebSocketServer } from '../../src/core/index.js';
+import { SocketClient } from '../../src/client.js';
 import { encodeSegments, decodeSegments } from '@cocreate/coson';
-import { receiveSocketSegment, releaseSocketSegments, sendSocketSegments } from '../../src/transport.js';
+import { receiveSocketSegment, releaseSocketSegments, sendSocketSegments } from '../../src/core/transport.js';
 
 const sendEncoded = (socket, value, options) => sendSocketSegments(socket, encodeSegments(value, options));
 

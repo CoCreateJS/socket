@@ -1,5 +1,5 @@
 import config from '@cocreate/config';
-import { createSegments, createSegmentManifest, SegmentAssembler } from '@cocreate/utils/segments';
+import { createSegments, createSegmentManifest, SegmentAssembler } from './segments.js';
 
 export function getSocketFrameSize(value = config.get('socket.chunkSize')) {
     const kib = Number(value ?? 64);
