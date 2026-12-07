@@ -151,7 +151,9 @@ export class SocketServer {
         clearInterval(this.heartbeatInterval);
         for (const organization of this.organizations.values()) clearTimeout(organization.debounce);
         for (const user of this.users.values()) clearTimeout(user.debounce);
-        for (const [listener, handler] of this.attachedServers) listener.off('upgrade', handler);
+        for (const [listener, handler] of this.attachedServers) {
+            listener.off('upgrade', handler);
+        }
         this.attachedServers.clear();
         this.wss.close();
     }
@@ -160,15 +162,16 @@ export class SocketServer {
         for (const [port, listener] of Object.entries(this.server.http || {})) {
             if (!/^\d+$/.test(port) || typeof listener?.on !== 'function') continue;
             if (this.attachedServers.has(listener)) continue;
-            const handler = listener.secure ? this.upgradeWss : this.upgradeWs;
-            listener.on('upgrade', handler);
-            this.attachedServers.set(listener, handler);
+            const upgrade = listener.secure ? this.upgradeWss : this.upgradeWs;
+            listener.on('upgrade', upgrade);
+            this.attachedServers.set(listener, upgrade);
         }
         return this;
     }
 
     _handleHeaders(headers, request) {
-        headers.push("Access-Control-Allow-Origin: *");
+        if (Array.isArray(headers)) headers.push("Access-Control-Allow-Origin: *");
+        else headers['access-control-allow-origin'] = '*';
     }
 
     _handleWssError(error) {
@@ -220,10 +223,14 @@ export class SocketServer {
     }
 
     upgrade(request, socket, head, protocol) {
+        this.wss.handleUpgrade(request, socket, head, ws => this.handleConnection(request, ws, protocol));
+    }
+
+    handleConnection(request, socket, protocol) {
         const self = this;
         const cookies = parseCookies(request.headers.cookie);
 
-        const host = request.headers.host || "localhost";
+        const host = request.headers.host || request.headers[':authority'] || "localhost";
         const parsedUrl = new URL(request.url, `http://${host}`);
 
         // .filter(Boolean) removes empty strings, protecting against trailing slashes!
@@ -231,7 +238,7 @@ export class SocketServer {
         // Grab the FIRST segment as the organizationId (e.g., /org_123/namespace/room -> org_123)
         const organizationId = paths[0];
 
-        this.wss.handleUpgrade(request, socket, head, async function (socket) {
+        return (async function () {
             if (organizationId) {
                 let organization = self.organizations.get(organizationId);
                 let organizationBalance = self.organizationBalances.get(organizationId);
@@ -342,6 +349,9 @@ export class SocketServer {
                     error: "An organizationId is required"
                 });
             }
+        })().catch(error => {
+            console.error('[@cocreate/socket] WebSocket connection setup failed:', error);
+            socket.close(1011, 'Connection setup failed');
         });
     }
 

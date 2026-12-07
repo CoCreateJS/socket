@@ -3,6 +3,7 @@ import { randomBytes, createHash } from 'node:crypto';
 import { isUtf8 } from 'node:buffer';
 import { request as httpRequest, createServer } from 'node:http';
 import { request as httpsRequest } from 'node:https';
+import { connect as http2Connect } from 'node:http2';
 import { URL } from 'node:url';
 import { encodeSegments, decode, decodeSegments } from '@cocreate/coson';
 import {
@@ -83,6 +84,79 @@ export class WebSocket extends EventEmitter {
             if (!['ws:', 'wss:'].includes(url.protocol)) throw new TypeError('WebSocket URL must use ws: or wss:');
         } catch (error) { queueMicrotask(() => this.dispatch('error', { error, message: error.message })); return; }
         const protocolList = Array.isArray(protocols) ? protocols : (typeof protocols === 'string' && protocols ? [protocols] : []);
+        if (url.protocol === 'wss:' && options.http2 !== false) {
+            this.connectHttp2(url, protocolList, options);
+            return;
+        }
+        this.connectHttp1(url, protocolList, options);
+    }
+    connectHttp2(url, protocolList, options) {
+        const authority = url.host;
+        const session = http2Connect(`https://${authority}`, {
+            rejectUnauthorized: options.rejectUnauthorized,
+            ca: options.ca,
+            cert: options.cert,
+            key: options.key,
+            servername: options.servername || url.hostname,
+            settings: { enableConnectProtocol: true }
+        });
+        this.session = session;
+        let settled = false;
+        const fallback = () => {
+            if (settled || this.readyState !== WebSocket.CONNECTING) return;
+            settled = true;
+            session.close();
+            this.session = null;
+            this.connectHttp1(url, protocolList, options);
+        };
+        const fail = error => {
+            if (settled || this.readyState !== WebSocket.CONNECTING) return;
+            // A server that does not negotiate HTTP/2 should still be reachable
+            // through the HTTP/1.1 WebSocket handshake.
+            if (!session.remoteSettings?.enableConnectProtocol) return fallback();
+            settled = true;
+            session.close();
+            this.failConnection(error);
+        };
+        const start = () => {
+            if (settled) return;
+            if (!session.remoteSettings?.enableConnectProtocol) return fallback();
+            const headers = {
+                ...options.headers,
+                ':method': 'CONNECT', ':protocol': 'websocket', ':scheme': 'https',
+                ':authority': authority, ':path': `${url.pathname}${url.search}`,
+                'sec-websocket-version': '13'
+            };
+            if (protocolList.length) headers['sec-websocket-protocol'] = protocolList.join(', ');
+            let stream;
+            try { stream = session.request(headers); }
+            catch (error) { return fail(error); }
+            stream.once('response', response => {
+                if (response[':status'] !== 200) {
+                    stream.close();
+                    return fail(new Error(`WebSocket HTTP/2 handshake failed with HTTP ${response[':status']}`));
+                }
+                const selected = response['sec-websocket-protocol'] || '';
+                if (selected && !protocolList.includes(selected)) {
+                    stream.close();
+                    return fail(new Error('Server selected an unrequested WebSocket protocol'));
+                }
+                settled = true;
+                this.protocol = selected;
+                this.attach(stream);
+                this.once('close', () => session.close());
+            });
+            stream.once('error', fail);
+        };
+        session.once('remoteSettings', start);
+        session.once('error', fail);
+        session.once('close', () => {
+            if (!settled && this.readyState === WebSocket.CONNECTING) {
+                fail(new Error('HTTP/2 session closed during WebSocket negotiation'));
+            }
+        });
+    }
+    connectHttp1(url, protocolList, options) {
         const key = randomBytes(16).toString('base64');
         const headers = {
             Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': '13',
@@ -121,6 +195,8 @@ export class WebSocket extends EventEmitter {
     failConnection(error) {
         if (this.readyState === WebSocket.CLOSED) return;
         this.readyState = WebSocket.CLOSED;
+        this.session?.close();
+        this.session = null;
         this.dispatch('error', { error, message: error.message });
         const event = eventObject('close', { code: 1006, reason: '', wasClean: false }); event.target = this;
         this.emit('close', 1006, ''); callHandler(this, 'onclose', event);
@@ -178,6 +254,8 @@ export class WebSocket extends EventEmitter {
         if (this.readyState === WebSocket.CONNECTING) {
             this.readyState = WebSocket.CLOSING;
             this.request?.destroy();
+            this.session?.destroy();
+            this.session = null;
             this.failConnection(new Error('WebSocket closed while connecting'));
             return;
         }
@@ -193,6 +271,8 @@ export class WebSocket extends EventEmitter {
         if (this.stream) this.stream.destroy();
         else {
             this.request?.destroy();
+            this.session?.destroy();
+            this.session = null;
             this.failConnection(new Error('WebSocket terminated'));
         }
     }
@@ -258,6 +338,27 @@ export class WebSocketServer extends EventEmitter {
         this.clients.add(ws);
         ws.once('close', () => this.clients.delete(ws));
         callback(ws, request);
+    }
+    /** Accept an RFC 8441 WebSocket over an HTTP/2 extended CONNECT stream. */
+    handleConnect(stream, headers, callback) {
+        const valid = headers?.[':method'] === 'CONNECT' &&
+            String(headers?.[':protocol'] || '').toLowerCase() === 'websocket' &&
+            headers?.['sec-websocket-version'] === '13';
+        if (!valid) {
+            if (!stream.destroyed) stream.respond({ ':status': 400 });
+            stream.close();
+            return;
+        }
+        const protocol = headers['sec-websocket-protocol'];
+        const selected = protocol?.split(',').map(value => value.trim()).find(Boolean);
+        const responseHeaders = { ':status': 200 };
+        if (selected) responseHeaders['sec-websocket-protocol'] = selected;
+        this.emit('headers', responseHeaders, headers);
+        stream.respond(responseHeaders);
+        const ws = new WebSocket(stream, { client: false, maxPayload: this.options.maxPayload });
+        this.clients.add(ws);
+        ws.once('close', () => this.clients.delete(ws));
+        callback(ws, headers);
     }
     close(callback) {
         for (const client of this.clients) client.close(1001, 'Server shutting down');

@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { createServer } from 'node:http';
+import { createSecureServer } from 'node:http2';
 import { once } from 'node:events';
 import test from 'node:test';
 import { SocketClient } from '../src/client.js';
-import { WebSocketServer } from '../src/core/index.js';
+import { WebSocket, WebSocketServer } from '../src/core/index.js';
 import { SocketServer } from '../src/server.js';
+import { createSelfSignedCert } from '../../tls/src/index.js';
 
 function listen(server) {
     return new Promise((resolve, reject) => {
@@ -97,4 +99,46 @@ test('Node server-side client connects through Core to SocketServer and exchange
     assert.equal(response.success, true);
     assert.equal(response.result, 'core owns this connection');
     assert.equal(response.organizationId, organizationId);
+});
+
+test('Node Core client falls back to HTTP/1 WebSocket upgrade on an HTTP/2 secure listener', { timeout: 10000 }, async t => {
+    const { cert, key } = await createSelfSignedCert('localhost');
+    const https = createSecureServer({ cert, key, allowHTTP1: true });
+    https.secure = true;
+    const port = await listen(https);
+    const manager = new EventEmitter();
+    Object.assign(manager, {
+        id: 'socket-http2-test', workerId: 0,
+        http: { [port]: https },
+        config: { prompt() {}, get() { return undefined; } },
+        usage: { send() {} },
+        db: { execute: async () => ({}) }
+    });
+    const socketServer = new SocketServer(manager);
+    const organizationId = `core-http2-${Date.now()}`;
+    const options = encodeURIComponent(JSON.stringify({ socketId: 'h2-client', clientId: 'h2-client' }));
+    const client = new WebSocket(`wss://localhost:${port}/${organizationId}`, options, { rejectUnauthorized: false });
+    t.after(async () => {
+        if (client.readyState === WebSocket.OPEN) {
+            const closed = once(client, 'close');
+            client.close();
+            await closed;
+        } else if (client.readyState === WebSocket.CONNECTING) {
+            client.terminate();
+        }
+        socketServer.close();
+        if (https.listening) await new Promise(resolve => https.close(resolve));
+    });
+
+    await once(client, 'open');
+    const connected = once(client, 'message');
+    const [message, isBinary] = await connected;
+    const envelope = client.receiveEnvelope(message, isBinary);
+    assert.equal(envelope.value.execute, 'connect');
+    client.releaseEnvelope(envelope);
+    assert.equal(socketServer.sockets.get('h2-client')?.organizationId, organizationId);
+
+    const closed = once(client, 'close');
+    client.close();
+    await closed;
 });
