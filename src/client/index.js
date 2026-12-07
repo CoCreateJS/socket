@@ -217,6 +217,7 @@ const CoCreateSocketClient = {
 
     async init() {
         this.clientId = await config.get("clientId");
+        this.userId = await config.get("userId");
         this.clientInfo = await getClientInfo();
         if (!this.clientId || this.clientId === "undefined") {
             this.clientId = ObjectId().toString()

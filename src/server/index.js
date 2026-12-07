@@ -41,6 +41,22 @@ function mergeConfig(target, source) {
     return target;
 }
 
+function parseCookies(header = "") {
+    const cookies = {};
+    for (const part of header.split(";")) {
+        const separator = part.indexOf("=");
+        if (separator < 0) continue;
+        const name = part.slice(0, separator).trim();
+        if (!name) continue;
+        try {
+            cookies[name] = decodeURIComponent(part.slice(separator + 1).trim());
+        } catch {
+            // Ignore malformed cookie values; other credentials may still be valid.
+        }
+    }
+    return cookies;
+}
+
 function isApplicationMessage(data) {
     return Boolean((data?.execute || data?.endpoint) &&
         !(data.execute && socketProtocolExecutes.has(data.execute)));
@@ -201,6 +217,7 @@ export class SocketServer {
 
     upgrade(request, socket, head, protocol) {
         const self = this;
+        const cookies = parseCookies(request.headers.cookie);
 
         const host = request.headers.host || "localhost";
         const parsedUrl = new URL(request.url, `http://${host}`);
@@ -255,6 +272,12 @@ export class SocketServer {
                 } catch (err) {
                     console.error("[@cocreate/socket] Error parsing socket options:", err);
                 }
+
+                // Same-origin browser connections use the session cookies. Keep
+                // protocol options as a fallback for non-cookie socket clients.
+                options.userId = cookies.userId || options.userId;
+                options.clientId = cookies.clientId || options.clientId;
+                options.token = cookies.token || options.token;
 
                 socket.organizationId = organizationId;
                 socket.id = options.socketId;
@@ -852,6 +875,7 @@ export class SocketServer {
             delete data.cluster;
             delete data.clusterId;
             delete data.awareness;
+            delete data.authorize;
 
             const organization = this.organizations.get(organizationId);
             if (organization && organization.organizationBalance == false) {
@@ -891,32 +915,18 @@ export class SocketServer {
                     }
                 }
 
-                const authorized = await authorizeService.check(
-                    data,
-                    socket.userId
-                );
-                let errors = {};
-                if (authorized === false) {
+                let authorized;
+                try {
+                    authorized = await authorizeService.request(data);
+                } catch (error) {
+                    data.error = error.message || "authorization failed";
+                    return this._safeSend(socket, data);
+                }
+
+                if (authorized.authorize !== true) {
                     data.error = "authorization failed";
                     return this._safeSend(socket, data);
-                } else if (authorized.serverOrganization === false) {
-                    organization.status = errors.status = false;
-                    organization.serverOrganization = false;
-                    organization.error = authorized.error;
-                } else if (authorized.error) {
-                    organization.status = false;
-                    organization.error = authorized.error;
                 }
-
-                if (organization && organization.status === false) {
-                    data.serverOrganization = organization.serverOrganization;
-                    data.serverStorage = organization.serverStorage;
-                    data.organizationBalance = organization.organizationBalance;
-                    data.error = organization.error;
-                    return this._safeSend(socket, data);
-                }
-
-                if (authorized.authorized) data = authorized.authorized;
             } // End of Authorization Block
 
             Object.defineProperty(data, Symbol.for("cocreate.socket.routed"), { value: true });
@@ -1118,23 +1128,21 @@ export class SocketServer {
             let finalDataObj = cleanData;
 
             if (this.authorize) {
-                const authResult = await this.authorize.check(
-                    cleanData,
-                    sessionSocket.userId
-                );
-
-                if (authResult === false) {
+                const authData = {
+                    ...cleanData,
+                    userId: sessionSocket.userId,
+                    ...(cleanData.filter ? { filter: structuredClone(cleanData.filter) } : {})
+                };
+                delete authData.authorize;
+                if (!sessionSocket.userId) delete authData.userId;
+                let authResult;
+                try {
+                    authResult = await this.authorize.request(authData);
+                } catch {
                     continue;
                 }
-
-                if (authResult !== true && authResult && authResult.authorized) {
-                    finalDataObj = { ...authResult.authorized };
-
-                    for (const key of ['uuid', '_id']) {
-                        if (finalDataObj.filter?.query?.[key]?.$eq === '$userId') delete finalDataObj.filter.query[key];
-                    }
-
-                }
+                if (authResult.authorize !== true) continue;
+                finalDataObj = { ...authResult };
             }
 
             for (const recipientSocket of sockets) {
