@@ -86,6 +86,7 @@ export class SocketServer {
         this.organizations = new Map();
         this.organizationBalances = new Map();
         this.clients = new Map();
+        this.clientWrites = new Map();
         this.sockets = new Map();
         this.awareness = new Map();
         this.users = new Map();
@@ -436,6 +437,7 @@ export class SocketServer {
         this.sockets.set(socket.id, socket);
         this.clients.get(socket.clientId).set(socket.id, socket);
         organization.clients.get(socket.clientId).set(socket.id, socket);
+        this.saveClientPresence(socket, true, organization.clients.get(socket.clientId).size === 1);
 
         if (firstConnection) {
             process.emit('orgConnected', organizationId, { organizationId, workerId: this.workerId });
@@ -461,6 +463,97 @@ export class SocketServer {
             }
             userSession.sockets.set(socket.id, socket);
         }
+    }
+
+    saveClientPresence(socket, active, firstSocket = false) {
+        const { clientId, organizationId, host } = socket;
+        const db = this.server.db;
+        if (!db?.execute || !clientId || !organizationId || !this.serverId) return;
+
+        // Worker IDs are local to a server. Use a path-safe key for the pair.
+        const worker = Buffer.from(JSON.stringify([this.serverId, this.workerId ?? null])).toString("base64url");
+        const workerPath = `workers.worker-${worker}`;
+        const connected = { serverId: this.serverId, workerId: this.workerId ?? null, connectedAt: Date.now() };
+        const scope = { array: "clients", organizationId, host };
+        const object = { uuid: clientId, active };
+        if (active) {
+            Object.assign(object, { clientId, serverId: this.serverId });
+            if (socket.userId) object.userId = socket.userId;
+
+            // Handshake metadata is supplied by the client. Persist known fields only.
+            const info = socket.clientInfo;
+            if (info && typeof info === "object") {
+                const clientInfo = {};
+                for (const key of ["ip", "city", "region", "country", "countryCode", "continent", "timezone", "org", "source"]) {
+                    if (typeof info[key] === "string") clientInfo[key] = info[key].slice(0, 256);
+                }
+                for (const [key, max] of [["latitude", 90], ["longitude", 180]]) {
+                    if (Number.isFinite(info[key]) && Math.abs(info[key]) <= max) clientInfo[key] = info[key];
+                }
+                for (const key of ["isPartial", "isLocal"]) {
+                    if (typeof info[key] === "boolean") clientInfo[key] = info[key];
+                }
+                if (Number.isFinite(info.timestamp)) clientInfo.timestamp = info.timestamp;
+                object.clientInfo = clientInfo;
+            } else {
+                object.clientInfo = {};
+            }
+        }
+
+        const update = (fields, query = {}) => execute({
+            execute: "db.object.update", filter: { query, limit: 1 },
+            object: { uuid: clientId, ...fields }
+        });
+        const execute = async request => {
+            const result = await db.execute({ ...scope, ...request });
+            if (result?.success === false || result?.error?.length) {
+                throw new Error([].concat(result.error ?? "Client presence write failed").join(", "));
+            }
+            return result;
+        };
+
+        // Order writes for this client on this worker, including fast reconnects.
+        const key = JSON.stringify([organizationId, clientId]);
+        const previous = this.clientWrites.get(key) ?? Promise.resolve();
+        const write = previous.then(async () => {
+            if (active) {
+                const fields = firstSocket ? { ...object, [workerPath]: connected } : object;
+                const updated = await update(fields);
+                if (updated?.object?.length) return;
+                try {
+                    await execute({
+                        execute: "db.object.create",
+                        object: { ...object, workers: { [`worker-${worker}`]: connected } }
+                    });
+                } catch (error) {
+                    // Another worker can create the same persistent client first.
+                    if (!/duplicate identity|UUID already exists/i.test(error.message)) throw error;
+                    const retried = await update({ ...object, [workerPath]: connected });
+                    if (!retried?.object?.length) throw error;
+                }
+                return;
+            }
+
+            await update({ $unset: { [workerPath]: true } });
+            const empty = { $or: [{ workers: { $eq: {} } }, { workers: { $exists: false } }] };
+            const remaining = { $nor: empty.$or };
+            // A reconnect can overlap the filtered update. Read back and repair
+            // the flag if presence changed between selection and mutation.
+            for (;;) {
+                const result = await execute({ execute: "db.object.read", object: { uuid: clientId } });
+                const client = result?.object?.[0];
+                if (!client) return;
+                const hasWorkers = Object.keys(client.workers ?? {}).length > 0;
+                if (client.active === hasWorkers) return;
+                await update({ active: hasWorkers }, hasWorkers ? remaining : empty);
+            }
+        }).catch(error => {
+            console.error("[@cocreate/socket] Client presence write failed:", error);
+        }).finally(() => {
+            if (this.clientWrites.get(key) === write) this.clientWrites.delete(key);
+        });
+        this.clientWrites.set(key, write);
+        return write;
     }
 
     setAwareness(socket, references) {
@@ -588,6 +681,7 @@ export class SocketServer {
 
                 if (clientSocketsMap.size === 0) {
                     organization.clients.delete(clientId);
+                    this.saveClientPresence(socket, false);
                     removeAwareness(this.awareness, organizationId, clientId);
                 }
 
@@ -746,13 +840,26 @@ export class SocketServer {
                 }
             }
 
+            const presenceWrites = [];
+            for (const sockets of org.clients?.values() ?? []) {
+                const socket = sockets.values().next().value;
+                const write = socket && this.saveClientPresence(socket, false);
+                if (write) presenceWrites.push(write);
+            }
+
             // 4. Remove the organization completely from the registry
             this.organizations.delete(orgId);
 
             // 5. Emit the global process event cascade (database pools close,
             // schedulers cancel, and usage buffers flush).
             const { propagate, ...eventDetails } = details;
-            this.emitOrganizationDisconnected(orgId, eventDetails);
+            if (presenceWrites.length) {
+                void Promise.all(presenceWrites).then(() => {
+                    if (!this.organizations.has(orgId)) this.emitOrganizationDisconnected(orgId, eventDetails);
+                });
+            } else {
+                this.emitOrganizationDisconnected(orgId, eventDetails);
+            }
         }
     }
 
