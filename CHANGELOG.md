@@ -1,3 +1,10 @@
+## [4.1.1](https://github.com/CoCreateJS/socket/compare/v4.1.0...v4.1.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* update CoCreate dependency ranges ([e4c26cb](https://github.com/CoCreateJS/socket/commit/e4c26cb836ca782f0cdb5571855567431bd8b9c7))
+
 # [4.1.0](https://github.com/CoCreateJS/socket/compare/v4.0.0...v4.1.0) (2026-12-10)
 
 

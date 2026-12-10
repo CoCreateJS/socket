@@ -1,6 +1,6 @@
 {
   "name": "@cocreate/socket",
-  "version": "4.1.0",
+  "version": "4.1.1",
   "description": "Composable client and server WebSocket APIs for real-time application communication, message routing, publish-subscribe delivery and cross-browser-context coordination, with distributed server mesh integration.",
   "keywords": [
     "cocreatejs",
