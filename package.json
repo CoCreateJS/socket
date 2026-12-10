@@ -46,10 +46,10 @@
   },
   "homepage": "https://CoCreateJS.com/docs/socket",
   "dependencies": {
-    "@cocreate/events": "^4.0.0",
-    "@cocreate/config": "^2.0.2",
-    "@cocreate/utils": "^2.0.3",
-    "@cocreate/coson": "^1.0.0"
+    "@cocreate/events": "^3.0.0",
+    "@cocreate/config": "^3.0.0",
+    "@cocreate/utils": "^3.0.0",
+    "@cocreate/coson": "^2.0.0"
   },
   "exports": {
     ".": {
