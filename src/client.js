@@ -604,7 +604,7 @@ const CoCreateSocketClient = {
         if (!data.organizationId)
             data.organizationId = await this.organizationId();
 
-        if (!data.apikey && this.apikey) data.apikey = this.apikey;
+        if (!data.apiKey && this.apiKey) data.apiKey = this.apiKey;
 
         if (!data.userId && this.userId)
             data.userId = this.userId;
