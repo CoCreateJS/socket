@@ -262,9 +262,10 @@ Peer response envelopes are delivered through the receiving worker's local
 Socket Server path and acknowledged on the existing peer connection, so they
 do not execute or propagate again as a second application operation.
 
-`server.ipcSend()` remains the native process channel for worker lifecycle and
-state communication. Cluster mesh application sends are disabled for this
-distribution path, while their implementation files remain in the repository.
+Cluster uses Node's native worker handles for fork, listening readiness, exit,
+and signal based shutdown. Socket Server is initialized in primary and worker
+processes; the primary uses its outbound request path while workers attach the
+Socket listener. There is no second Cluster message transport.
 
 ## Heartbeat and disconnection
 

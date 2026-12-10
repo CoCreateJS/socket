@@ -143,7 +143,7 @@ export class SocketServer {
             if (server.organizationId) this.setWorkerPresence(server.organizationId, true);
         }
 
-        server.config.prompt({ organizationId: { prompt: "Enter your organizationId: " } });
+        if (server.isWorker) server.config.prompt({ organizationId: { prompt: "Enter your organizationId: " } });
 
         this.wss = new WebSocketServer({ noServer: true });
 
@@ -526,7 +526,9 @@ export class SocketServer {
         this.saveClientPresence(socket, true, organization.clients.get(socket.clientId).size === 1);
 
         if (firstConnection) {
-            process.emit('orgConnected', organizationId, { organizationId, workerId: this.workerId });
+            const event = { organizationId, workerId: this.workerId };
+            process.emit('orgConnected', organizationId, event);
+            this.server.emit('orgConnected', event);
         }
 
         if (socket.userId) {
@@ -1193,6 +1195,7 @@ export class SocketServer {
         };
 
         process.emit('orgDisconnected', organizationId, event);
+        this.server.emit('orgDisconnected', event);
     }
 
     setOrganizationBalance(data = {}, options = {}) {
