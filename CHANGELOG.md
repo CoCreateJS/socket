@@ -1,3 +1,22 @@
+# [4.1.0](https://github.com/CoCreateJS/socket/compare/v4.0.0...v4.1.0) (2026-12-10)
+
+
+### Bug Fixes
+
+* **socket:** separate routing from event subscriptions ([70538b0](https://github.com/CoCreateJS/socket/commit/70538b0f8d1ebc585f8c67577adda042adb4706f))
+* update dependencies and release automation ([2feef46](https://github.com/CoCreateJS/socket/commit/2feef4621b483a81a4f9447a500e205db323ea8a))
+
+
+### Features
+
+* allow deferred Socket listener attachment ([d4089a1](https://github.com/CoCreateJS/socket/commit/d4089a1a2f1e0cbb844645fa7fadf32fe2b304c8))
+* expose socket organization lifecycle locally ([c27a1d9](https://github.com/CoCreateJS/socket/commit/c27a1d9c3ed16cb9cbc3a9babb6522b8c39d8337))
+* route socket messages hierarchically ([20a9cbb](https://github.com/CoCreateJS/socket/commit/20a9cbb3e6d2a73684f859a4b8906e17d424cd50))
+* **server:** persist client presence per worker ([c56adb9](https://github.com/CoCreateJS/socket/commit/c56adb9474774d459aff0fa0e7105c948b821f17))
+* **socket:** unify event and request lifecycle ([ac43d5b](https://github.com/CoCreateJS/socket/commit/ac43d5bb16e38faece33a9b1fe58e9d18f62aba2))
+* support HTTP/2 WebSocket client negotiation ([2efa341](https://github.com/CoCreateJS/socket/commit/2efa341fec85a444be7f4632d7f9d53c0b6088da))
+* unify authentication session contract ([7d26b46](https://github.com/CoCreateJS/socket/commit/7d26b46cb00dc2a86ff279661f121790718c5e69))
+
 # [4.0.0](https://github.com/CoCreateJS/socket/compare/v3.0.1...v4.0.0) (2026-12-04)
 
 
@@ -1450,4 +1469,3 @@
 # Unreleased
 
 - Socket Client application events now use the shared `@cocreate/events` runtime registry. Module fallback runs only when no exact event listener handled the event.
-
