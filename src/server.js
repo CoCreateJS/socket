@@ -28,6 +28,7 @@ import { encodeSegments, decode, decodeSegments } from '@cocreate/coson';
 import { getSocketFrameSize, sendSocketSegments, receiveSocketSegment, releaseSocketSegments, clearSocketSegments } from './core/transport.js';
 import { on as eventsOn, once as eventsOnce, off as eventsOff, emit as eventsEmit } from '@cocreate/events/core';
 import { receiveMessage } from './core/receive.js';
+import SocketClient from './client.js';
 
 const defaultSocketConfig = { defer: { memory: { on: 85, off: 80 }, duration: 3000 } };
 const socketProtocolExecutes = new Set(['connect', 'disconnect', 'defer', 'heartbeat', 'ping', 'pong', 'Access Denied']);
@@ -62,6 +63,28 @@ function isApplicationMessage(data) {
         !(data.execute && socketProtocolExecutes.has(data.execute)));
 }
 
+const targetValues = value => value === undefined ? [] : Array.isArray(value) ? value : [value];
+const matchesTarget = (target, value) => target === undefined || target === '' ||
+    Array.isArray(target) && target.length === 0 || value != null &&
+    targetValues(target).some(candidate => String(candidate) === String(value));
+const rowsFrom = result => [result?.object, result?.data, result].find(Array.isArray) || [];
+const errorsInResult = result => Array.isArray(result?.error) ? result.error.length : result?.error;
+
+function workerIds(record) {
+    const ids = new Set();
+    if (record?.workerId != null) ids.add(String(record.workerId));
+    for (const [key, value] of Object.entries(record?.workers || {})) {
+        if (value === false || value?.active === false) continue;
+        let id = value?.workerId;
+        if (id == null && key.startsWith('worker-')) {
+            try { id = JSON.parse(Buffer.from(key.slice(7), 'base64url').toString())[1]; } catch {}
+        }
+        if (id != null) ids.add(String(id));
+        else if (key.startsWith('worker-')) ids.add('0');
+    }
+    return [...ids];
+}
+
 /**
  *
  * @public
@@ -94,6 +117,31 @@ export class SocketServer {
         // Extract isolated helper properties directly from the server instance
         this.authenticate = server.authenticate;
         this.authorize = server.authorize;
+
+        this.client = Object.create(SocketClient);
+        this.client.clientId = createUUID();
+        this.client.clientInfo = {
+            ...SocketClient.clientInfo,
+            type: 'server',
+            serverId: server.id,
+            workerId: server.workerId ?? null,
+            clusterId: server.clusterId ?? server.cluster_id,
+            workerHttpsPort: server.workerHttpsPort
+        };
+
+        this.onWorkerOrganizationConnected = (organizationId, details = {}) => {
+            const id = typeof organizationId === 'string' ? organizationId : organizationId?.organizationId;
+            if (server.isWorker && id) this.setWorkerPresence(id, true);
+        };
+        this.onWorkerOrganizationDisconnected = (organizationId, details = {}) => {
+            const id = typeof organizationId === 'string' ? organizationId : organizationId?.organizationId;
+            if (server.isWorker && id) this.setWorkerPresence(id, false);
+        };
+        if (server.isWorker) {
+            process.on('orgConnected', this.onWorkerOrganizationConnected);
+            process.on('orgDisconnected', this.onWorkerOrganizationDisconnected);
+            if (server.organizationId) this.setWorkerPresence(server.organizationId, true);
+        }
 
         server.config.prompt({ organizationId: { prompt: "Enter your organizationId: " } });
 
@@ -149,6 +197,13 @@ export class SocketServer {
 
     close() {
         this.closing = true;
+        process.off('orgConnected', this.onWorkerOrganizationConnected);
+        process.off('orgDisconnected', this.onWorkerOrganizationDisconnected);
+        if (this.server.isWorker) {
+            for (const organizationId of new Set([...this.organizations.keys(), this.server.organizationId].filter(Boolean))) {
+                this.setWorkerPresence(organizationId, false);
+            }
+        }
         clearInterval(this.heartbeatInterval);
         for (const organization of this.organizations.values()) clearTimeout(organization.debounce);
         for (const user of this.users.values()) clearTimeout(user.debounce);
@@ -206,6 +261,32 @@ export class SocketServer {
         if (!Number.isFinite(max)) return;
         if (!this.isDeferActive && max >= on) this.isDeferActive = true;
         else if (this.isDeferActive && max <= off) this.isDeferActive = false;
+    }
+
+    setWorkerPresence(organizationId, active) {
+        if (!organizationId || !this.client?.clientId) return;
+        const base = Number(this.server.config?.get?.('ports.workerBase') ??
+            this.server.config?.get?.('ports')?.workerBase ?? 8000);
+        const workerId = this.server.workerId ?? 0;
+        const workerHttpsPort = this.server.workerHttpsPort ?? base + Number(workerId);
+        this.client.clientInfo = {
+            ...this.client.clientInfo,
+            type: 'server',
+            serverId: this.server.id,
+            workerId,
+            clusterId: this.server.clusterId ?? this.server.cluster_id,
+            workerHttpsPort
+        };
+        const organization = this.organizations.get(organizationId);
+        const host = organization?.host || this.server.host || '';
+        const socket = {
+            clientId: this.client.clientId,
+            organizationId,
+            host,
+            clientInfo: this.client.clientInfo,
+            socketUrl: `https://${host}:${workerHttpsPort}/${organizationId}`
+        };
+        void this.saveClientPresence(socket, active, active);
     }
 
     deferMessage(socket, data) {
@@ -403,6 +484,7 @@ export class SocketServer {
                 isRegistered: true,
                 organizationBalance: this.organizationBalances.get(organizationId),
                 clients: new Map(),
+                host: socket.host,
                 debounce: null
             };
 
@@ -421,6 +503,7 @@ export class SocketServer {
 
         } else {
             clearTimeout(organization.debounce);
+            organization.host ||= socket.host;
             if (!organization.isRegistered) {
                 organization.isRegistered = true;
             }
@@ -435,6 +518,9 @@ export class SocketServer {
         }
 
         this.sockets.set(socket.id, socket);
+        socket.serverId = this.serverId;
+        socket.workerId = this.workerId;
+        socket.clusterId = this.server.clusterId ?? this.server.cluster_id;
         this.clients.get(socket.clientId).set(socket.id, socket);
         organization.clients.get(socket.clientId).set(socket.id, socket);
         this.saveClientPresence(socket, true, organization.clients.get(socket.clientId).size === 1);
@@ -473,19 +559,34 @@ export class SocketServer {
         // Worker IDs are local to a server. Use a path-safe key for the pair.
         const worker = Buffer.from(JSON.stringify([this.serverId, this.workerId ?? null])).toString("base64url");
         const workerPath = `workers.worker-${worker}`;
-        const connected = { serverId: this.serverId, workerId: this.workerId ?? null, connectedAt: Date.now() };
+        const workerId = socket.workerId ?? socket.clientInfo?.workerId ?? this.workerId ?? null;
+        const connected = { serverId: this.serverId, workerId, connectedAt: Date.now() };
         const scope = { array: "clients", organizationId, host };
         const object = { uuid: clientId, active };
         if (active) {
             Object.assign(object, { clientId, serverId: this.serverId });
+            if (this.server.clusterId != null && this.server.clusterId !== '')
+                object.clusterId = this.server.clusterId;
+            if (socket.clientInfo?.type === 'server') {
+                Object.assign(object, {
+                    type: 'server',
+                    workerId,
+                    workerHttpsPort: socket.clientInfo.workerHttpsPort ?? this.server.workerHttpsPort,
+                    host
+                });
+            }
             if (socket.userId) object.userId = socket.userId;
 
             // Handshake metadata is supplied by the client. Persist known fields only.
             const info = socket.clientInfo;
             if (info && typeof info === "object") {
                 const clientInfo = {};
-                for (const key of ["ip", "city", "region", "country", "countryCode", "continent", "timezone", "org", "source"]) {
+                for (const key of ["ip", "city", "region", "country", "countryCode", "continent", "timezone", "org", "source",
+                    "type", "serverId", "clusterId"]) {
                     if (typeof info[key] === "string") clientInfo[key] = info[key].slice(0, 256);
+                }
+                for (const key of ["workerId", "workerHttpsPort"]) {
+                    if (Number.isInteger(Number(info[key]))) clientInfo[key] = Number(info[key]);
                 }
                 for (const [key, max] of [["latitude", 90], ["longitude", 180]]) {
                     if (Number.isFinite(info[key]) && Math.abs(info[key]) <= max) clientInfo[key] = info[key];
@@ -570,37 +671,12 @@ export class SocketServer {
         this.setAwareness(socket, data.awareness);
     }
 
-    getAwarenessClients(data) {
-        const clients = new Map();
-        const organization = this.organizations.get(data.organizationId);
-        const origin = (!data.serverId || data.serverId === this.serverId) &&
-            (data.workerId == null || this.workerId == null || String(data.workerId) === String(this.workerId)) &&
-            this.sockets.get(data.socketId);
-        const clientIds = /\.(create|update|delete)$/.test(data.execute)
-            ? getAwareness(this.awareness, data.organizationId, data.awareness) : new Set();
-        if (origin && origin.organizationId === data.organizationId) clientIds.add(origin.clientId);
-        for (const clientId of clientIds) {
-            const sockets = [...organization?.clients?.get(clientId)?.values() ?? []];
-            if (origin?.organizationId === data.organizationId && origin.clientId === clientId) {
-                clients.set(clientId, [origin, ...sockets.filter(socket => socket !== origin)]);
-            } else if (sockets.length) clients.set(clientId, sockets);
-        }
-        return clients;
-    }
-
     getClients(data) {
         try {
-            if (Array.isArray(data.awareness)) return this.getAwarenessClients(data);
-            if (data.broadcast === "false") data.broadcast = false;
-
             const clients = new Map();
             const organization = this.organizations.get(data.organizationId);
             const clientsMap = organization?.clients || new Map();
-            const clientIds = Array.isArray(data.clientId)
-                ? data.clientId
-                : data.clientId
-                    ? [data.clientId]
-                    : [];
+            const clientIds = targetValues(data.client);
             const socketById = this.sockets.get(data.socketId);
             const origin = socketById?.organizationId === data.organizationId
                 ? socketById
@@ -617,25 +693,9 @@ export class SocketServer {
                 if (sockets.length) clients.set(clientId, sockets);
             };
 
-            if (data.broadcast) {
-                for (const [clientId, clientSocketsMap] of clientsMap.entries()) {
-                    addClient(
-                        clientId,
-                        clientSocketsMap,
-                        origin?.clientId === clientId ? origin : undefined
-                    );
-                }
-            } else if (origin) {
-                addClient(
-                    origin.clientId,
-                    clientsMap.get(origin.clientId),
-                    origin
-                );
-            } else {
-                for (const clientId of clientIds) {
-                    addClient(clientId, clientsMap.get(clientId));
-                }
-            }
+            if (clientIds.length) {
+                for (const clientId of clientIds) addClient(clientId, clientsMap.get(clientId));
+            } else if (origin) addClient(origin.clientId, clientsMap.get(origin.clientId), origin);
             // The requester receives its response independently of recipient lookup.
             if (origin) {
                 addClient(
@@ -649,6 +709,267 @@ export class SocketServer {
             console.error("[SocketServer] Error in get execute:", error);
             return new Map();
         }
+    }
+
+    async resolveDestinations(data) {
+        const selectors = { ...data };
+        for (const field of ['server', 'worker']) {
+            const values = targetValues(selectors[field]);
+            if (!values.some(value => typeof value === 'string' && value.includes('$'))) continue;
+            if (typeof this.server.evaluate !== 'function') continue;
+            const event = selectors.execute;
+            const node = new Proxy(Object(event), {
+                get(target, key) {
+                    const value = target[key];
+                    return typeof value === 'function' ? value.bind(event) : value;
+                }
+            });
+            const resolved = [];
+            for (const value of values) {
+                const result = typeof value === 'string' && value.includes('$')
+                    ? await this.server.evaluate({ executeAST: value, node, payload: selectors })
+                    : value;
+                resolved.push(...targetValues(result));
+            }
+            selectors[field] = Array.isArray(data[field]) ? [...new Set(resolved.map(String))] : resolved[0];
+        }
+        data = selectors;
+        const origin = this.sockets.get(data.socketId);
+        const clientTarget = data.client;
+        const awarenessSupplied = Array.isArray(data.awareness) && data.awareness.length > 0;
+        const explicitClient = clientTarget !== undefined;
+        const scoped = awarenessSupplied || explicitClient;
+        const hasSelectors = scoped || ['cluster', 'server', 'worker'].some(key => data[key] !== undefined);
+        if (!hasSelectors || !data.organizationId || !this.server.db?.execute) return [];
+
+        const scope = { organizationId: data.organizationId, host: data.host || this.server.host };
+        let awarenessRoutes;
+        if (awarenessSupplied) {
+            const result = await this.server.db.execute({
+                execute: 'db.object.read', array: 'awareness', ...scope,
+                filter: { query: { leafId: { $in: [...new Set(data.awareness)] } }, limit: 0 }
+            }, { send: false });
+            if (!result || result.success === false || errorsInResult(result)) return [];
+            awarenessRoutes = new Set();
+            for (const entry of rowsFrom(result)) {
+                if (!entry?.serverId) continue;
+                const workers = Array.isArray(entry.workers) ? entry.workers : [];
+                if (!workers.length) awarenessRoutes.add(`${entry.serverId}:*`);
+                for (const worker of workers) awarenessRoutes.add(`${entry.serverId}:${worker}`);
+            }
+        }
+
+        const query = { active: true };
+        if (clientTarget !== undefined && clientTarget !== '' && !(Array.isArray(clientTarget) && !clientTarget.length)) {
+            query.clientId = { $in: targetValues(clientTarget) };
+        }
+        const result = await this.server.db.execute({ execute: 'db.object.read', array: 'clients', ...scope,
+            filter: { query, limit: 0 } }, { send: false });
+        if (!result || result.success === false || errorsInResult(result)) return [];
+
+        const records = [];
+        for (const record of rowsFrom(result)) {
+            if (record?.active !== true && record?.active !== 'true') continue;
+            const clientId = record.clientId ?? record.uuid;
+            if (clientTarget !== undefined && !matchesTarget(clientTarget, clientId)) continue;
+            const serverId = record.serverId ?? record.clientInfo?.serverId;
+            if (!serverId) continue;
+            const clusterId = record.clusterId ?? record.clientInfo?.clusterId ??
+                (this.server.clusterId ?? this.server.cluster_id);
+            const ids = workerIds(record);
+            if (!ids.length && record.workerId != null) ids.push(String(record.workerId));
+            for (const workerId of ids) {
+                if (awarenessRoutes && !awarenessRoutes.has(`${serverId}:${workerId}`) && !awarenessRoutes.has(`${serverId}:*`)) continue;
+                if (data.server !== undefined && !matchesTarget(data.server, serverId)) continue;
+                if (data.worker !== undefined && !matchesTarget(data.worker, workerId)) continue;
+                if (data.cluster !== undefined && !matchesTarget(data.cluster, clusterId)) continue;
+                records.push({ clientId, serverId, workerId, clusterId, type: record.type,
+                    host: record.host || record.clientInfo?.host || scope.host,
+                    port: Number(record.workerHttpsPort ?? record.clientInfo?.workerHttpsPort ??
+                        Number(this.server.config?.get?.('ports.workerBase') ?? this.server.config?.get?.('ports')?.workerBase ?? 8000) + Number(workerId)) });
+            }
+        }
+        records.sort((a, b) => String(a.clusterId).localeCompare(String(b.clusterId)) ||
+            String(a.serverId).localeCompare(String(b.serverId)) || Number(a.workerId) - Number(b.workerId) ||
+            String(a.clientId).localeCompare(String(b.clientId)));
+        const visitedRoutes = new Set(Array.isArray(data._socketRoute) ? data._socketRoute : []);
+
+        const select = (items, key, selector, defaultOne, preferred) => {
+            const groups = new Map();
+            for (const item of items) {
+                const value = String(item[key]);
+                if (!groups.has(value)) groups.set(value, []);
+                groups.get(value).push(item);
+            }
+            if (selector === undefined) {
+                if (!defaultOne) return items;
+                const wanted = preferred != null && groups.has(String(preferred)) ? String(preferred) : groups.keys().next().value;
+                return wanted == null ? [] : groups.get(wanted);
+            }
+            if (selector === '') {
+                const wanted = preferred != null && groups.has(String(preferred)) ? String(preferred) : groups.keys().next().value;
+                return wanted == null ? [] : groups.get(wanted);
+            }
+            if (Array.isArray(selector) && selector.length === 0) return items;
+            return items.filter(item => matchesTarget(selector, item[key]));
+        };
+
+        let candidates = records;
+        const currentCluster = this.server.clusterId ?? this.server.cluster_id;
+        if (data.cluster === undefined && !scoped) candidates = candidates.filter(item => String(item.clusterId ?? '') === String(currentCluster ?? ''));
+        else if (data.cluster === '') candidates = select(candidates, 'clusterId', '', false, currentCluster);
+        candidates = select(candidates, 'clusterId', data.cluster, data.cluster === undefined && !scoped, currentCluster);
+
+        const out = new Map();
+        const byCluster = new Map();
+        for (const item of candidates) {
+            const key = String(item.clusterId ?? '');
+            if (!byCluster.has(key)) byCluster.set(key, []);
+            byCluster.get(key).push(item);
+        }
+        for (const clusterItems of byCluster.values()) {
+            const externalCluster = String(clusterItems[0]?.clusterId ?? '') !== String(currentCluster ?? '');
+            let selected = clusterItems;
+            if (externalCluster) selected = select(selected, 'serverId', '', false);
+            else if (!scoped) selected = select(selected, 'serverId', data.server, true, this.serverId);
+            else if (data.server !== undefined) selected = select(selected, 'serverId', data.server, false, this.serverId);
+            if (clientTarget !== undefined) selected = select(selected, 'clientId', clientTarget, false);
+
+            const serverGroups = new Map();
+            for (const item of selected) {
+                const key = String(item.serverId);
+                if (!serverGroups.has(key)) serverGroups.set(key, []);
+                serverGroups.get(key).push(item);
+            }
+            for (const serverItems of serverGroups.values()) {
+                const remoteServer = String(serverItems[0]?.serverId) !== String(this.serverId);
+                const selectedWorkers = externalCluster || remoteServer
+                    ? select(serverItems, 'workerId', '', false)
+                    : !scoped
+                        ? select(serverItems, 'workerId', data.worker, true,
+                            this.serverId === serverItems[0]?.serverId ? this.workerId ?? 0 : undefined)
+                        : data.worker !== undefined ? select(serverItems, 'workerId', data.worker, false) : serverItems;
+                const workerGroups = new Map();
+                for (const item of selectedWorkers) {
+                    const key = String(item.workerId);
+                    if (!workerGroups.has(key)) workerGroups.set(key, []);
+                    workerGroups.get(key).push(item);
+                }
+                for (const workerItems of workerGroups.values()) {
+                    const representative = workerItems.find(item => item.type === 'server') || workerItems[0];
+                    if (!representative) continue;
+                    const routeKey = `${representative.clusterId ?? ''}:${representative.serverId}:${representative.workerId}`;
+                    const localWorker = String(representative.serverId) === String(this.serverId) &&
+                        String(representative.workerId) === String(this.workerId ?? 0);
+                    if (visitedRoutes.has(routeKey) && !localWorker) continue;
+                    const scopeSelectors = {};
+                    if (externalCluster) {
+                        scopeSelectors.cluster = representative.clusterId;
+                        if (data.server !== undefined) scopeSelectors.server = Array.isArray(data.server)
+                            ? [...data.server] : data.server;
+                        if (data.worker !== undefined) scopeSelectors.worker = Array.isArray(data.worker)
+                            ? [...data.worker] : data.worker;
+                        if (clientTarget !== undefined) scopeSelectors.client = Array.isArray(clientTarget)
+                            ? [...clientTarget] : clientTarget;
+                        if (awarenessSupplied) scopeSelectors.awareness = [...data.awareness];
+                    } else if (String(representative.serverId) !== String(this.serverId)) {
+                        scopeSelectors.cluster = representative.clusterId;
+                        scopeSelectors.server = representative.serverId;
+                        if (data.worker !== undefined) scopeSelectors.worker = Array.isArray(data.worker)
+                            ? [...data.worker] : data.worker;
+                        if (clientTarget !== undefined) scopeSelectors.client = Array.isArray(clientTarget)
+                            ? [...clientTarget] : clientTarget;
+                        if (awarenessSupplied) scopeSelectors.awareness = [...data.awareness];
+                    } else if (!localWorker) {
+                        scopeSelectors.cluster = representative.clusterId;
+                        scopeSelectors.server = representative.serverId;
+                        scopeSelectors.worker = representative.workerId;
+                        if (clientTarget !== undefined) scopeSelectors.client = clientTarget;
+                        if (awarenessSupplied) scopeSelectors.awareness = data.awareness;
+                    }
+                    const endpointKey = localWorker ? `local:${representative.clientId}` :
+                        `${representative.clusterId}:${representative.serverId}:${representative.workerId}`;
+                    const previous = out.get(endpointKey);
+                    const item = { ...representative, local: localWorker, scope: scopeSelectors,
+                        clientIds: workerItems.map(value => value.clientId).filter(Boolean) };
+                    if (!previous) out.set(endpointKey, item);
+                    else previous.clientIds = [...new Set([...previous.clientIds, ...item.clientIds])];
+                }
+            }
+        }
+        return [...out.values()];
+    }
+
+    async deliverRemote(data, destinations, options) {
+        if (!this.client || !destinations.length) return [];
+        const byEndpoint = new Map();
+        for (const destination of destinations) {
+            if (!Number.isInteger(destination.port) || destination.port < 1 || destination.port > 65535) continue;
+            const sameServer = String(destination.serverId) === String(this.serverId);
+            if (sameServer && String(destination.workerId) === String(this.workerId ?? 0)) continue;
+            const host = sameServer
+                ? 'localhost'
+                : `${destination.serverId}.${destination.host}`;
+            const key = `${destination.serverId}:${destination.workerId}:${host}:${destination.port}`;
+            if (!byEndpoint.has(key)) byEndpoint.set(key, { ...destination, address: host,
+                clientIds: new Set(destination.clientIds || []) });
+            if (destination.clientId) byEndpoint.get(key).clientIds.add(destination.clientId);
+        }
+        const endpoints = [...byEndpoint.values()];
+        if (!endpoints.length) return [];
+
+        this.client.clientInfo = {
+            ...this.client.clientInfo,
+            type: 'server',
+            serverId: this.serverId,
+            workerId: this.workerId ?? null,
+            clusterId: this.server.clusterId ?? this.server.cluster_id,
+            workerHttpsPort: this.server.workerHttpsPort
+        };
+        const sendOne = async (destination, uuid) => {
+            const sourceHost = String(data.host || '');
+            const requestedProtocol = String(data.protocol || sourceHost.split(':')[0] || '').toLowerCase();
+            const protocol = requestedProtocol === 'ws' || requestedProtocol === 'http' ? 'ws' : 'wss';
+            const payload = {
+                ...data,
+                ...destination.scope,
+                host: `${protocol}://${destination.address}:${destination.port}`,
+                _socketRoute: [...new Set([...(Array.isArray(data._socketRoute) ? data._socketRoute : []),
+                    `${this.server.clusterId ?? this.server.cluster_id ?? ''}:${this.serverId}:${this.workerId ?? 0}`,
+                    `${destination.clusterId ?? ''}:${destination.serverId}:${destination.workerId}`])],
+                ...(uuid ? { uuid } : {})
+            };
+            return this.client.send(payload, { timeoutMs: options.timeoutMs });
+        };
+
+        const awaited = options.returnRecipients || options.awaitOutbound || data.response === true;
+        if (awaited) {
+            for (let i = 0; i < endpoints.length; i++) {
+                const destination = endpoints[i];
+                const uuid = endpoints.length > 1 && data.uuid
+                    ? `${data.uuid}:${destination.serverId}:${destination.workerId}`
+                    : undefined;
+                const response = await sendOne(destination, uuid);
+                if (options.returnRecipients && data.uuid && response) {
+                    this.emit(data.uuid, {
+                        ...response,
+                        uuid: data.uuid,
+                        socketId: data.socketId,
+                        clientId: data.clientId
+                    });
+                }
+            }
+            return endpoints.flatMap(destination => [...destination.clientIds]);
+        }
+
+        // Non-response outbound sends should not hold the local socket write
+        // path on remote completion.
+        for (const destination of endpoints) {
+            void sendOne(destination).catch(error => {
+                console.error('[@cocreate/socket] Remote Socket Client delivery failed:', error.message);
+            });
+        }
+        return endpoints.map(destination => destination.clientId).filter(Boolean);
     }
 
     invalidateClientSession({ organizationId, clientId, userId, preserveSocketId, clearPreservedSocket = false } = {}) {
@@ -990,6 +1311,8 @@ export class SocketServer {
         try {
             this.pendingRequests ||= new Map();
             const organizationId = socket.organizationId;
+            const peerData = { ...data };
+            const isServerPeer = socket.clientInfo?.type === 'server';
 
 
             // Connection identity and scope are authoritative; never accept per-message overrides.
@@ -999,13 +1322,16 @@ export class SocketServer {
             data.clientId = socket.clientId;
             data.organizationId = organizationId;
             data.host = socket.host;
-            delete data.worker;
-            delete data.workerId;
-            delete data.server;
-            delete data.serverId;
-            delete data.cluster;
-            delete data.clusterId;
-            delete data.awareness;
+            if (!isServerPeer) {
+                delete data.worker;
+                delete data.workerId;
+                delete data.server;
+                delete data.serverId;
+                delete data.cluster;
+                delete data.clusterId;
+                delete data.awareness;
+                delete data._socketRoute;
+            }
             delete data.authorize;
 
             const organization = this.organizations.get(organizationId);
@@ -1060,6 +1386,64 @@ export class SocketServer {
                 }
             } // End of Authorization Block
 
+            // A worker response arriving over Socket Client is already an
+            // application result. Deliver it to this worker's local sockets,
+            // then acknowledge the outbound Socket Client request so its
+            // existing UUID lifecycle can complete without forwarding again.
+            if (isServerPeer && peerData.response === true) {
+                peerData.organizationId = organizationId;
+                delete peerData.socketId;
+                const pending = peerData.uuid && this.pendingRequests.get(peerData.uuid);
+                if (pending) {
+                    await receiveMessage({ ...peerData,
+                        socketId: pending.request?.socketId,
+                        clientId: pending.request?.clientId
+                    }, {
+                        pendingRequests: this.pendingRequests,
+                        emit: (event, payload) => this.emit(event, payload)
+                    });
+                } else {
+                    await this.send(peerData, { peerDelivery: true, excludeSocketId: socket.id });
+                }
+                return this._safeSend(socket, {
+                    execute: peerData.execute,
+                    uuid: peerData.uuid,
+                    response: true,
+                    success: true
+                }, { operators: true });
+            }
+
+            if (isServerPeer) {
+                const hasRouteSelector = ['cluster', 'server', 'worker', 'client'].some(key => data[key] !== undefined) ||
+                    Array.isArray(data.awareness) && data.awareness.length > 0;
+                const isTargetedHere = matchesTarget(data.cluster,
+                    this.server.clusterId ?? this.server.cluster_id) &&
+                    matchesTarget(data.server, this.serverId) &&
+                    matchesTarget(data.worker, this.workerId ?? 0);
+                const sendsToClients = data.client !== undefined ||
+                    Array.isArray(data.awareness) && data.awareness.length > 0;
+                const hasFanoutSelectors = ['cluster', 'server', 'worker', 'client'].some(key =>
+                    Array.isArray(data[key]) && (data[key].length === 0 || data[key].length > 1));
+                if (hasRouteSelector && (sendsToClients || !isTargetedHere || hasFanoutSelectors)) {
+                    if (!sendsToClients && !isTargetedHere && data.uuid) {
+                        try {
+                            const response = await this.request({ ...data, socketId: undefined, clientId: undefined },
+                                { excludeSocketId: socket.id });
+                            return this._safeSend(socket, { ...response, execute: data.execute,
+                                uuid: data.uuid, response: true }, { operators: true });
+                        } catch (error) {
+                            return this._safeSend(socket, { execute: data.execute, uuid: data.uuid,
+                                response: true, success: false, error: [error.message] }, { operators: true });
+                        }
+                    }
+                    await this.send(data, { excludeSocketId: socket.id });
+                    if (sendsToClients || !isTargetedHere) {
+                        return this._safeSend(socket, { execute: data.execute,
+                            uuid: data.uuid, response: true, success: true }, { operators: true });
+                    }
+                }
+            }
+
             Object.defineProperty(data, Symbol.for("cocreate.socket.routed"), { value: true });
             await receiveMessage(data, {
                 pendingRequests: this.pendingRequests,
@@ -1089,7 +1473,6 @@ export class SocketServer {
                     socketId: socket.id,
                     clientId: socket.clientId,
                     organizationId: socket.organizationId,
-                    broadcast: false,
                     broadcastClient: false,
                     broadcastSender: false
                 })
@@ -1117,6 +1500,7 @@ export class SocketServer {
             const expectedClientId = payload.clientId;
             this.pendingRequests.set(uuid, {
                 listener,
+                request: payload,
                 accept: value =>
                     (!expectedSocketId || value.socketId === expectedSocketId) &&
                     (!expectedClientId ||
@@ -1159,6 +1543,7 @@ export class SocketServer {
 
     async send(data, options = { operators: false }) {
         data = { ...data };
+        delete data.broadcast;
         this.registerAwareness(data);
 
         if (data.execute === 'socket.session.invalidate') {
@@ -1187,7 +1572,6 @@ export class SocketServer {
         }
 
         for (const property of [
-            "broadcast",
             "broadcastClient",
             "broadcastSender"
         ]) {
@@ -1241,7 +1625,31 @@ export class SocketServer {
             });
         }
 
-        const clients = this.getClients(data);
+        let destinations = [];
+        try {
+            destinations = await this.resolveDestinations(data);
+        } catch (error) {
+            console.error('[@cocreate/socket] Destination lookup failed:', error.message);
+        }
+        const destinationIds = [...new Set(destinations.filter(destination => destination.local)
+            .flatMap(destination => destination.clientIds || [destination.clientId]).filter(Boolean))];
+        const localAwarenessRouting = Array.isArray(data.awareness) && data.awareness.length &&
+            /\.(create|update|delete)$/.test(data.execute);
+        if (localAwarenessRouting) {
+            const localWorker = String(this.workerId ?? 0);
+            const localCluster = this.server.clusterId ?? this.server.cluster_id;
+            for (const clientId of getAwareness(this.awareness, data.organizationId, data.awareness)) {
+                if (this.organizations.get(data.organizationId)?.clients?.get(clientId)?.size &&
+                    matchesTarget(data.client, clientId) && matchesTarget(data.server, this.serverId) &&
+                    matchesTarget(data.worker, localWorker) && matchesTarget(data.cluster, localCluster)) {
+                    destinationIds.push(clientId);
+                }
+            }
+        }
+        const localClientIds = [...new Set(destinationIds)];
+        const localData = { ...data, awareness: undefined,
+            ...(destinations.length || localClientIds.length ? { client: localClientIds } : {}) };
+        const clients = this.getClients(localData);
         let cleanData = { ...data };
         if (cleanData.filter?.query) {
             cleanData.filter = { ...cleanData.filter, query: { ...cleanData.filter.query } };
@@ -1277,6 +1685,8 @@ export class SocketServer {
             }
 
             for (const recipientSocket of sockets) {
+                if (recipientSocket.id === options.excludeSocketId ||
+                    options.peerDelivery && recipientSocket.clientInfo?.type === 'server') continue;
                 const bytes = await this._safeSend(recipientSocket, finalDataObj, options);
                 if (!bytes) continue;
 
@@ -1288,6 +1698,48 @@ export class SocketServer {
                     bytes
                 });
                 break;
+            }
+        }
+
+        const remoteDestinations = options.peerDelivery
+            ? []
+            : destinations.filter(destination => !destination.local);
+        const socketClientDestinations = [];
+        const organization = this.organizations.get(data.organizationId);
+        const visited = Array.isArray(cleanData._socketRoute) ? cleanData._socketRoute : [];
+        for (const destination of remoteDestinations) {
+            const peerSocket = [...(organization?.clients?.values() || [])]
+                .flatMap(sockets => [...sockets.values()])
+                .find(socket => socket.id !== options.excludeSocketId &&
+                    socket.readyState === WebSocket.OPEN && socket.clientInfo?.type === 'server' &&
+                    String(socket.clientInfo.serverId) === String(destination.serverId) &&
+                    String(socket.clientInfo.workerId ?? 0) === String(destination.workerId));
+            if (!peerSocket) {
+                socketClientDestinations.push(destination);
+                continue;
+            }
+            const payload = {
+                ...cleanData,
+                ...(destination.scope || {}),
+                _socketRoute: [...new Set([...visited,
+                    `${this.server.clusterId ?? this.server.cluster_id ?? ''}:${this.serverId}:${this.workerId ?? 0}`,
+                    `${destination.clusterId ?? ''}:${destination.serverId}:${destination.workerId}`])]
+            };
+            const bytes = await this._safeSend(peerSocket, payload, options);
+            if (bytes) {
+                sent.push(...(destination.clientIds || [destination.clientId]).filter(Boolean));
+                this.server.usage.send({ organizationId: peerSocket.organizationId,
+                    type: 'egress', payload, bytes });
+            } else socketClientDestinations.push(destination);
+        }
+        if (socketClientDestinations.length && this.client && !options.peerDelivery) {
+            const outbound = this.deliverRemote(cleanData, socketClientDestinations, options);
+            if (options.returnRecipients || options.awaitOutbound || data.response === true) {
+                const remoteRecipients = await outbound;
+                sent.push(...remoteRecipients);
+            } else {
+                void outbound.catch(error => console.error('[@cocreate/socket] Remote Socket Client delivery failed:', error.message));
+                sent.push(...socketClientDestinations.flatMap(destination => destination.clientIds || [destination.clientId]).filter(Boolean));
             }
         }
 
