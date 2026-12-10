@@ -238,7 +238,7 @@ For each selected client, the server attempts its connected sockets in order and
 
 ## Authorization
 
-When authentication is configured, the handshake passes its token separately to `server.authenticate.execute(payload, token, socket)`. A verified `payload.userId` becomes `socket.userId`; Socket Server checks `socket.expires` while the connection remains active. When authorization is configured, incoming messages are checked before dispatch and outgoing messages are checked once per selected client before a socket write is attempted.
+When authentication is configured, the handshake passes its token separately to `server.authenticate.execute(payload, token, socket)`. A verified `payload.userId` becomes `socket.userId`; Socket Server checks `socket.expires` while any authenticated connection remains active. If Authenticate validates an associated API key, Socket Server returns it only in that requester's direct `connect` response and keeps it out of routed messages and usage records. When authorization is configured, incoming messages are checked before dispatch and outgoing messages are checked once per selected client before a socket write is attempted.
 
 Session replacement and sign-out use the existing organization worker and mesh routes to invalidate matching client sockets. A sign-out keeps its requesting socket open for the response while clearing its authenticated identity.
 

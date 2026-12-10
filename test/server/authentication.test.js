@@ -10,7 +10,7 @@ function fixture(record) {
     const server = new EventEmitter();
     server.db = { execute: async request => {
         dbRequests.push(request);
-        return { object: record ? [record] : [] };
+        return { object: record ? Array.isArray(record) ? record : [record] : [] };
     } };
     server.kms = { security: { verifyApiKey: (token, hash) => token === 'opaque-token' && hash === 'stored-hash' } };
     const manager = Object.create(SocketServer.prototype);
@@ -28,8 +28,10 @@ function fixture(record) {
     return { manager, events, dbRequests };
 }
 
-async function handshake(f, { userId = 'user-key', token = 'opaque-token' } = {}) {
-    const query = new URLSearchParams({ socketId: 'socket-a', clientId: 'client-a', userId, token });
+async function handshake(f, { userId = 'user-key', clientId = 'client-a', token = 'opaque-token', serverId } = {}) {
+    const query = new URLSearchParams({ socketId: 'socket-a', token,
+        ...(clientId !== undefined ? { clientId } : {}),
+        ...(userId !== undefined ? { userId } : {}), ...(serverId ? { serverId } : {}) });
     f.manager.upgrade({
         url: `/org-a?${query}`,
         headers: { host: 'app.example.test' }
@@ -41,7 +43,7 @@ async function handshake(f, { userId = 'user-key', token = 'opaque-token' } = {}
 test('successful WebSocket handshake passes token separately and trusts verified identity', async () => {
     const expires = new Date(Date.now() + 60_000).toISOString();
     const f = fixture({
-        uuid: 'user-key', type: 'user',
+        uuid: 'independent-key-record', type: 'user', userId: 'user-key',
         clients: { 'client-a': { session: { token: 'stored-hash', expires } } }
     });
     const socket = await handshake(f);
@@ -49,14 +51,26 @@ test('successful WebSocket handshake passes token separately and trusts verified
     assert.equal(socket.expires, Date.parse(expires));
     assert.equal(f.events[0].userId, 'user-key');
     assert.equal(f.events[0].userStatus, 'on');
-    assert.equal(f.dbRequests[0].object.uuid, 'user-key');
+    assert.deepEqual(f.dbRequests[0].filter.query, { type: 'user', userId: 'user-key' });
     assert.equal(f.dbRequests[0].host, 'app.example.test');
+});
+
+test('standalone server token can establish an API key exchange without user identity or a client constraint', async () => {
+    const expires = new Date(Date.now() + 60_000).toISOString();
+    const f = fixture([
+        { uuid: 'token-record', type: 'token', serverId: 'server-a', token: 'stored-hash', expires, apiKey: 'associated-key' },
+        { uuid: 'api-key-record', type: 'apiKey', status: 'active', apiKey: 'associated-key' }
+    ]);
+    const socket = await handshake(f, { userId: '', clientId: undefined, serverId: 'server-a' });
+    assert.equal(socket.userId, null);
+    assert.equal(socket.apiKey, 'associated-key');
+    assert.ok(f.dbRequests.some(request => request.filter?.query?.type === 'token' && request.filter.query.serverId === 'server-a'));
 });
 
 test('invalid and expired WebSocket sessions initialize anonymously without stale identity', async () => {
     for (const [record, token] of [
-        [{ uuid: 'user-key', type: 'user', clients: { 'client-a': { session: { token: 'stored-hash', expires: new Date(Date.now() - 1).toISOString() } } } }, 'opaque-token'],
-        [{ uuid: 'user-key', type: 'user', clients: { 'client-a': { session: { token: 'stored-hash', expires: new Date(Date.now() + 60_000).toISOString() } } } }, 'wrong-token']
+        [{ uuid: 'independent-key-record', userId: 'user-key', type: 'user', clients: { 'client-a': { session: { token: 'stored-hash', expires: new Date(Date.now() - 1).toISOString() } } } }, 'opaque-token'],
+        [{ uuid: 'independent-key-record', userId: 'user-key', type: 'user', clients: { 'client-a': { session: { token: 'stored-hash', expires: new Date(Date.now() + 60_000).toISOString() } } } }, 'wrong-token']
     ]) {
         const f = fixture(record);
         const socket = await handshake(f, { token });
@@ -79,7 +93,7 @@ test('established socket expiration clears identity before processing an applica
     });
     const socket = {
         id: 'socket-a', clientId: 'client-a', organizationId: 'org-a', host: 'app.example.test',
-        userId: 'user-key', expires: Date.now() - 1
+        userId: 'user-key', expires: Date.now() - 1, authenticated: true
     };
     await manager.Message(socket, { execute: 'db.object.read', userId: 'forged-user' });
     assert.equal(socket.userId, null);
@@ -87,6 +101,24 @@ test('established socket expiration clears identity before processing an applica
     assert.equal(authorized, false);
     assert.equal(sent[0].execute, 'updateUserStatus');
     assert.equal(sent[0].userId, 'user-key');
+});
+
+test('standalone authenticated socket expires without a user status update', async () => {
+    const sent = [];
+    const manager = Object.create(SocketServer.prototype);
+    Object.assign(manager, {
+        server: { send: async payload => sent.push(payload), usage: { send() {} } },
+        authorize: { request: async () => { assert.fail('Expired identity must be cleared before authorization'); } },
+        organizations: new Map(), users: new Map()
+    });
+    const socket = {
+        id: 'socket-a', clientId: 'client-a', organizationId: 'org-a', host: 'app.example.test',
+        userId: null, apiKey: 'associated-key', authenticated: true, expires: Date.now() - 1
+    };
+    await manager.Message(socket, { execute: 'db.object.read' });
+    assert.equal(socket.authenticated, false);
+    assert.equal(socket.apiKey, null);
+    assert.deepEqual(sent, []);
 });
 
 test('session invalidation retires matching client sockets and clears the preserved sign-out socket', () => {

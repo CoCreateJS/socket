@@ -58,6 +58,19 @@ function parseCookies(header = "") {
     return cookies;
 }
 
+function redactCredentials(value) {
+    if (Array.isArray(value)) return value.map(redactCredentials);
+    if (!value || Object.getPrototypeOf(value) !== Object.prototype) return value;
+    const redacted = {};
+    for (const [key, entry] of Object.entries(value)) {
+        const name = key.toLowerCase().replace(/[^a-z0-9]/g, '');
+        redacted[key] = /(token|apikey|password|secret|authorization|cookie)/.test(name)
+            ? '[REDACTED]'
+            : redactCredentials(entry);
+    }
+    return redacted;
+}
+
 function isApplicationMessage(data) {
     return Boolean((data?.execute || data?.endpoint) &&
         !(data.execute && socketProtocolExecutes.has(data.execute)));
@@ -401,6 +414,8 @@ export class SocketServer {
                             host: socket.host,
                             userId: options.userId,
                             clientId: socket.clientId,
+                            serverId: options.serverId ?? options.clientInfo?.serverId,
+                            clusterId: options.clusterId ?? options.clientInfo?.clusterId,
                             socketId: socket.id
                         };
                         delete payload.token;
@@ -419,6 +434,7 @@ export class SocketServer {
                             userStatus.userStatus = "on";
                             self.server.emit("notification.user", socket);
                         }
+                        socket.apiKey = payload.apiKey ?? null;
 
                         self.server.emit("userStatus", userStatus);
 
@@ -470,7 +486,10 @@ export class SocketServer {
             self.delete(socket);
         });
 
-        this._safeSend(socket, { execute: "connect", connectedKey: socket.pathname });
+        this._safeSend(socket, {
+            execute: "connect", connectedKey: socket.pathname,
+            ...(socket.apiKey ? { apiKey: socket.apiKey } : {})
+        });
     }
 
     add(socket) {
@@ -979,7 +998,11 @@ export class SocketServer {
         for (const socket of [...(sockets?.values() || [])]) {
             if (userId && socket.userId !== userId) continue;
             if (socket.id === preserveSocketId) {
-                if (clearPreservedSocket) socket.userId = socket.expires = null;
+                if (clearPreservedSocket) {
+                    socket.userId = socket.expires = null;
+                    socket.authenticated = false;
+                    socket.apiKey = null;
+                }
                 continue;
             }
             if (socket.userId) this.delete(socket.id);
@@ -1295,7 +1318,7 @@ export class SocketServer {
             this.server.usage.send({
                 organizationId: socket.organizationId,
                 type: "ingress",
-                payload: complete.legacy || complete.json,
+                payload: data && typeof data === 'object' ? redactCredentials(data) : '[REDACTED]',
                 bytes: complete.legacy?.byteLength ?? (complete.json.length + complete.binaries.reduce((size, binary) => size + binary.byteLength, 0))
             });
 
@@ -1314,8 +1337,11 @@ export class SocketServer {
         try {
             this.pendingRequests ||= new Map();
             const organizationId = socket.organizationId;
-            const peerData = { ...data };
             const isServerPeer = socket.clientInfo?.type === 'server';
+            const authenticatedApiKey = socket.apiKey || data.apiKey;
+            delete data.apiKey;
+            delete data.authenticated;
+            const peerData = { ...data };
 
 
             // Connection identity and scope are authoritative; never accept per-message overrides.
@@ -1344,12 +1370,8 @@ export class SocketServer {
                 return this._safeSend(socket, data);
             }
 
-            if (
-                socket.userId &&
-                socket.expires &&
-                new Date(new Date().toISOString()).getTime() >= socket.expires
-            ) {
-                await this.server.send({
+            if (socket.authenticated && socket.expires && Date.now() >= socket.expires) {
+                if (socket.userId) await this.server.send({
                     execute: "updateUserStatus",
                     userId: socket.userId,
                     host: socket.host,
@@ -1359,6 +1381,8 @@ export class SocketServer {
                     organizationId
                 });
                 socket.userId = socket.expires = null;
+                socket.apiKey = null;
+                socket.authenticated = false;
                 return;
             }
 
@@ -1377,7 +1401,10 @@ export class SocketServer {
 
                 let authorized;
                 try {
-                    authorized = await authorizeService.request(data);
+                    authorized = await authorizeService.request({
+                        ...data,
+                        ...(authenticatedApiKey ? { apiKey: authenticatedApiKey } : {})
+                    });
                 } catch (error) {
                     data.error = error.message || "authorization failed";
                     return this._safeSend(socket, data);
@@ -1654,6 +1681,8 @@ export class SocketServer {
             ...(destinations.length || localClientIds.length ? { client: localClientIds } : {}) };
         const clients = this.getClients(localData);
         let cleanData = { ...data };
+        delete cleanData.apiKey;
+        delete cleanData.authenticated;
         if (cleanData.filter?.query) {
             cleanData.filter = { ...cleanData.filter, query: { ...cleanData.filter.query } };
         }
@@ -1686,6 +1715,8 @@ export class SocketServer {
                 if (authResult.authorize !== true) continue;
                 finalDataObj = { ...authResult };
             }
+            delete finalDataObj.apiKey;
+            delete finalDataObj.authenticated;
 
             for (const recipientSocket of sockets) {
                 if (recipientSocket.id === options.excludeSocketId ||
