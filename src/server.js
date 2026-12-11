@@ -177,6 +177,7 @@ export class SocketServer {
         this.upgradeWs = this._upgradeWs.bind(this);
         this.attachedServers = new Map();
         if (!deferAttach) this.attach();
+        server.on('server.ready', () => this.attach());
 
         // Hook up process-level events to allow other modules (Telemetry, CoCreateServer) to invoke evictions
         process.on('socket.destroyAll', () => {
