@@ -58,8 +58,6 @@ async function getWebSocketClass() {
     return webSocketClass;
 }
 
-const socketsByUrl = new Map();
-const socketsById = new Map();
 const socketProtocolExecutes = new Set(["connect", "disconnect", "defer", "heartbeat", "ping", "pong", "Access Denied"]);
 const delay = 1000 + Math.floor(Math.random() * 3000);
 
@@ -164,6 +162,8 @@ const CoCreateSocketClient = {
  * @environment client
  * @environment server
  */
+    socketsByUrl: new Map(),
+    socketsById: new Map(),
     pendingRequests: new Map(),
     /**
      *
@@ -276,24 +276,24 @@ const CoCreateSocketClient = {
     },
 
     set(socket) {
-        socketsByUrl.set(socket.url, socket);
-        socketsById.set(socket.id, socket);
+        this.socketsByUrl.set(socket.url, socket);
+        this.socketsById.set(socket.id, socket);
     },
 
     get(key) {
-        return socketsByUrl.get(key) || socketsById.get(key);
+        return this.socketsByUrl.get(key) || this.socketsById.get(key);
     },
 
     has(key) {
-        return socketsByUrl.has(key) || socketsById.has(key);
+        return this.socketsByUrl.has(key) || this.socketsById.has(key);
     },
 
     delete(key) {
         let socket;
         if (typeof key === "string") socket = this.get(key);
         if (!socket || (!socket.id && !socket.url)) return;
-        socketsByUrl.delete(socket.url);
-        socketsById.delete(socket.id);
+        this.socketsByUrl.delete(socket.url);
+        this.socketsById.delete(socket.id);
 
         if (socket.readyState === 1) socket.close();
     },
@@ -301,7 +301,7 @@ const CoCreateSocketClient = {
     async create(data = {}) {
         const self = this;
 
-        await clientInitialization;
+        if (this === CoCreateSocketClient) await clientInitialization;
 
         if (this.organization === "canceled") return;
 

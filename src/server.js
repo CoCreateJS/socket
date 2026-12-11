@@ -131,7 +131,15 @@ export class SocketServer {
         this.authenticate = server.authenticate;
         this.authorize = server.authorize;
 
-        this.client = Object.create(SocketClient);
+        this.client = Object.assign(Object.create(SocketClient), {
+            socketsByUrl: new Map(),
+            socketsById: new Map(),
+            pendingRequests: new Map(),
+            messageQueue: new Map(),
+            pendingMessages: new Map(),
+            deferredMessages: new Map(),
+            configQueue: new Map()
+        });
         this.client.clientId = createUUID();
         this.client.clientInfo = {
             ...SocketClient.clientInfo,
@@ -257,10 +265,10 @@ export class SocketServer {
 
     static async init(server) {
         const socketConfig = mergeConfig({}, defaultSocketConfig);
-        const systemConfig = await server.config.get('socket');
+        const systemConfig = await server.config?.get?.('socket');
         if (systemConfig) mergeConfig(socketConfig, systemConfig);
         if (server.organizationId) {
-            const databaseConfig = await server.config.query('socket');
+            const databaseConfig = await server.config?.query?.('socket');
             if (databaseConfig) mergeConfig(socketConfig, databaseConfig);
         }
         return new SocketServer(server, socketConfig);
