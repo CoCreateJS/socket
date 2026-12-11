@@ -72,7 +72,7 @@ function redactCredentials(value) {
 }
 
 function isApplicationMessage(data) {
-    return Boolean((data?.execute || data?.endpoint) &&
+    return Boolean((typeof data?.execute === 'string' && data.execute.trim()) &&
         !(data.execute && socketProtocolExecutes.has(data.execute)));
 }
 
@@ -1331,10 +1331,10 @@ export class SocketServer {
                 bytes: complete.legacy?.byteLength ?? (complete.json.length + complete.binaries.reduce((size, binary) => size + binary.byteLength, 0))
             });
 
-            if (data.execute || data.endpoint) {
+            if (typeof data.execute === 'string' && data.execute.trim()) {
                 await this.Message(socket, data);
             } else {
-                data.error = "execute or endpoint is required";
+                data.error = "execute is required";
                 return this._safeSend(socket, data);
             }
         } catch (e) {
@@ -1639,7 +1639,6 @@ export class SocketServer {
                 timestamp: new Date().toISOString()
             };
 
-            if (data.endpoint) logPayload.endpoint = data.endpoint;
             if (data.array) logPayload.array = data.array;
 
             if (data.object) {
