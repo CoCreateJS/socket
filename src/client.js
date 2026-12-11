@@ -22,7 +22,7 @@
  * For details, visit <https://CoCreateJS.com/licenses/> or contact us at sales@CoCreateJS.com.
  */
 
-import { ObjectId, uid, uuid, getClientInfo } from "@cocreate/utils";
+import { ObjectId, uid, uuid, getLocation } from "@cocreate/utils";
 import { on as sharedOn, once as sharedOnce, off as sharedOff, emit as sharedEmit } from "@cocreate/events/core";
 import { encodeSegments, decode, decodeSegments } from "@cocreate/coson";
 import config from "@cocreate/config";
@@ -245,7 +245,7 @@ const CoCreateSocketClient = {
     async init() {
         this.clientId = await config.get("clientId");
         this.userId = await config.get("userId");
-        this.clientInfo = await getClientInfo();
+        this.clientInfo = await getLocation();
         if (!this.clientId || this.clientId === "undefined") {
             this.clientId = ObjectId().toString()
             config.set("clientId", this.clientId);
