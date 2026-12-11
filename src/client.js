@@ -659,7 +659,17 @@ const CoCreateSocketClient = {
             )) return false;
 
             delete data.status;
-            await sendEnvelope(socket, data, { operators: true }, getSocketFrameSize(config.get('socket.chunkSize')));
+            let outgoing = data;
+            const runtime = this.serverRuntime;
+            if (runtime?.apiKey && runtime.host && !data.apiKey && data.organizationId === runtime.organizationId) {
+                const base = new URL(/^[a-z]+:\/\//i.test(runtime.host || '') ? runtime.host : `https://${runtime.host}`);
+                const target = new URL(socket.url);
+                if (target.protocol === 'wss:' && (target.hostname === base.hostname ||
+                    target.hostname.endsWith('.' + base.hostname))) {
+                    outgoing = { ...data, apiKey: runtime.apiKey };
+                }
+            }
+            await sendEnvelope(socket, outgoing, { operators: true }, getSocketFrameSize(config.get('socket.chunkSize')));
             data.status = "sent";
             sent = true;
         }

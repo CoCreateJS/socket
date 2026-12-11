@@ -140,6 +140,7 @@ export class SocketServer {
             deferredMessages: new Map(),
             configQueue: new Map()
         });
+        Object.defineProperty(this.client, 'serverRuntime', { value: server });
         this.client.clientId = createUUID();
         this.client.clientInfo = {
             ...SocketClient.clientInfo,
