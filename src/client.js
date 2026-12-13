@@ -27,6 +27,7 @@ import { on as sharedOn, once as sharedOnce, off as sharedOff, emit as sharedEmi
 import { encodeSegments, decode, decodeSegments } from "@cocreate/coson";
 import config from "@cocreate/config";
 import { defaultSocketConfig, resolveSocketConfig } from "./core/config.js";
+import { createBackoff } from "./core/backoff.js";
 import { getSocketFrameSize, sendSocketSegments, receiveSocketSegment, releaseSocketSegments, clearSocketSegments } from "./core/transport.js";
 import { receiveMessage } from "./core/receive.js";
 
@@ -60,7 +61,8 @@ async function getWebSocketClass() {
 }
 
 const socketProtocolExecutes = new Set(["connect", "disconnect", "defer", "heartbeat", "ping", "pong", "Access Denied"]);
-const delay = 1000 + Math.floor(Math.random() * 3000);
+const reconnectBackoffs = new WeakMap();
+const reconnectSchedules = new WeakMap();
 
 function sendEnvelope(socket, value, options, frameSize) {
     if (typeof socket.sendEnvelope === 'function')
@@ -295,6 +297,7 @@ const CoCreateSocketClient = {
         let socket;
         if (typeof key === "string") socket = this.get(key);
         if (!socket || (!socket.id && !socket.url)) return;
+        reconnectSchedules.get(socket)?.();
         this.socketsByUrl.delete(socket.url);
         this.socketsById.delete(socket.id);
 
@@ -377,6 +380,8 @@ const CoCreateSocketClient = {
                 notifyDisconnect(event);
                 switch (event.code) {
                     case 1000:
+                        reconnectSchedules.get(socket)?.();
+                        if (self.get(socket.url) === socket) self.delete(socket.url);
                         console.log("websocket: closed");
                         break;
                     default:
@@ -425,7 +430,7 @@ const CoCreateSocketClient = {
                 this.connected = true;
                 socket.connected = true;
                 socket.__disconnectNotified = false;
-                delete connection.currentReconnectDelay;
+                reconnectBackoffs.get(connection)?.get(socket.url)?.reset();
                 this.checkMessageQueue();
             } else if (message.execute === "disconnect") {
                 socket.connected = false;
@@ -844,31 +849,37 @@ const CoCreateSocketClient = {
         }
     },
 
-    reconnect(config, socket) {
-        let self = this;
-        if (!config.currentReconnectDelay)
-            config.currentReconnectDelay = delay;
+    reconnect(connection, socket) {
+        if (this.get(socket.url) !== socket || reconnectSchedules.has(socket)) return;
+        let backoffs = reconnectBackoffs.get(connection);
+        if (!backoffs) reconnectBackoffs.set(connection, backoffs = new Map());
+        let backoff = backoffs.get(socket.url);
+        if (!backoff) {
+            backoff = createBackoff(this.socketConfig?.reconnect ?? defaultSocketConfig.reconnect);
+            backoffs.set(socket.url, backoff);
+        }
 
-        let url = socket.url;
+        let timer;
+        let online;
+        const cancel = () => {
+            clearTimeout(timer);
+            if (online) window.removeEventListener("online", online);
+            reconnectSchedules.delete(socket);
+        };
+        const reconnect = () => {
+            cancel();
+            if (this.get(socket.url) !== socket) return;
+            this.delete(socket.url);
+            void this.create(connection).catch(error => {
+                console.error("[@cocreate/socket] Reconnection failed:", error);
+            });
+        };
+        reconnectSchedules.set(socket, cancel);
         if (isBrowser && !window.navigator.onLine) {
-            const online = () => {
-                window.removeEventListener("online", online);
-                self.delete(url);
-                self.create(config);
-            };
+            online = reconnect;
             window.addEventListener("online", online);
         } else {
-            setTimeout(() => {
-                if (
-                    !self.maxReconnectDelay ||
-                    config.currentReconnectDelay <
-                    self.maxReconnectDelay
-                ) {
-                    self.delete(url);
-                    config.currentReconnectDelay *= 2;
-                    self.create(config);
-                }
-            }, config.currentReconnectDelay);
+            timer = setTimeout(reconnect, backoff.next());
         }
     },
 
