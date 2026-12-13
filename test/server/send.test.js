@@ -456,7 +456,7 @@ test('Socket dispatch preserves DB methods through authorization and delivery', 
     const socket = f.socket('requester');
     const checked = [], requests = [];
     f.manager.authorize = {
-        request: async data => { checked.push(data.execute); return { ...data, authorize: true }; }
+        request: async data => { checked.push(data.execute); return true; }
     };
     f.manager.server.db.execute = async (request, options) => {
         requests.push(request);
@@ -473,7 +473,7 @@ test('Socket dispatch preserves DB methods through authorization and delivery', 
     });
     assert.equal(requests.filter(request => !['awareness', 'clients'].includes(request.array)).length, 1);
     assert.equal(requests[0].execute, 'db.object.read');
-    assert.deepEqual(checked, ['db.object.read', 'db.object.read']);
+    assert.deepEqual(checked, ['db.object.read']);
     assert.equal(socket.lastMessage.execute, 'db.object.read');
     assert.equal(socket.lastMessage.uuid, 'request-id');
     assert.equal(socket.lastMessage.object[0].uuid, 'record');
@@ -484,6 +484,27 @@ test('Socket dispatch preserves DB methods through authorization and delivery', 
     assert.equal(socket.lastMessage.uuid, 'next-request-id');
 });
 
+test('authorized request responses reach the origin without a second keyless authorization', async () => {
+    const f = fixture();
+    const socket = f.socket('requester');
+    const checks = [];
+    f.manager.authorize = {
+        request: async data => {
+            checks.push({ execute: data.execute, hasApiKey: Boolean(data.apiKey) });
+            return data.apiKey === 'valid-key';
+        }
+    };
+
+    await f.manager.Message(socket, {
+        execute: 'db.object.update', array: 'files', uuid: 'request-id', apiKey: 'valid-key'
+    });
+
+    assert.deepEqual(checks, [{ execute: 'db.object.update', hasApiKey: true }]);
+    assert.equal(socket.lastMessage.response, true);
+    assert.equal(socket.lastMessage.success, true);
+    assert.equal(socket.lastMessage.uuid, 'request-id');
+});
+
 test('incoming messages replace client-supplied identity with accepted socket values', async () => {
     const f = fixture();
     const socket = f.socket('trusted-socket', 'trusted-client');
@@ -492,7 +513,7 @@ test('incoming messages replace client-supplied identity with accepted socket va
     f.manager.authorize = {
         request: async data => {
             received.push({ data, userId: data.userId });
-            return { ...data, authorize: true };
+            return true;
         }
     };
     f.manager.on('api', data => received.push({ routed: data }));
@@ -526,7 +547,7 @@ test('incoming unauthenticated messages cannot retain a supplied user ID', async
     f.manager.authorize = {
         request: async data => {
             received.push({ data, userId: data.userId });
-            return { ...data, authorize: true };
+            return true;
         }
     };
     f.manager.on('api', data => received.push({ routed: data }));
@@ -564,7 +585,7 @@ test('authorization requests remain scoped to the accepted tenant', async () => 
     const checked = [];
     f.manager.authorize = { request: async data => {
         checked.push({ organizationId: data.organizationId, database: data.database });
-        return { ...data, authorize: true };
+        return true;
     } };
     let received;
     f.manager.on('db.object.read', data => { received = data; });

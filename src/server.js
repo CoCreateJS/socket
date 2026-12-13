@@ -1348,8 +1348,6 @@ export class SocketServer {
             this.pendingRequests ||= new Map();
             const organizationId = socket.organizationId;
             const isServerPeer = socket.clientInfo?.type === 'server';
-            const authenticatedApiKey = socket.apiKey || data.apiKey;
-            delete data.apiKey;
             delete data.authenticated;
             const peerData = { ...data };
 
@@ -1409,18 +1407,9 @@ export class SocketServer {
                     }
                 }
 
-                let authorized;
-                try {
-                    authorized = await authorizeService.request({
-                        ...data,
-                        ...(authenticatedApiKey ? { apiKey: authenticatedApiKey } : {})
-                    });
-                } catch (error) {
-                    data.error = error.message || "authorization failed";
-                    return this._safeSend(socket, data);
-                }
-
-                if (authorized.authorize !== true) {
+                if (!data.apiKey && socket.apiKey) data.apiKey = socket.apiKey;
+                const authorized = await authorizeService.request(data);
+                if (!authorized) {
                     data.error = "authorization failed";
                     return this._safeSend(socket, data);
                 }
@@ -1689,6 +1678,9 @@ export class SocketServer {
         const localData = { ...data, awareness: undefined,
             ...(destinations.length || localClientIds.length ? { client: localClientIds } : {}) };
         const clients = this.getClients(localData);
+        const responseOrigin = data.response === true && data.uuid
+            ? this.sockets.get(data.socketId)
+            : undefined;
         let cleanData = { ...data };
         delete cleanData.apiKey;
         delete cleanData.authenticated;
@@ -1707,7 +1699,13 @@ export class SocketServer {
 
             let finalDataObj = cleanData;
 
-            if (this.authorize) {
+            // A correlated response returns the result of a request that has
+            // already passed authorization. Re-checking it without the
+            // request's API key drops replies to writes that the key allowed.
+            const responseToOrigin = responseOrigin === sessionSocket &&
+                responseOrigin.organizationId === data.organizationId &&
+                responseOrigin.clientId === clientId;
+            if (this.authorize && !responseToOrigin) {
                 const authData = {
                     ...cleanData,
                     userId: sessionSocket.userId,
@@ -1715,14 +1713,14 @@ export class SocketServer {
                 };
                 delete authData.authorize;
                 if (!sessionSocket.userId) delete authData.userId;
-                let authResult;
+                let authorized;
                 try {
-                    authResult = await this.authorize.request(authData);
+                    authorized = await this.authorize.request(authData);
                 } catch {
                     continue;
                 }
-                if (authResult.authorize !== true) continue;
-                finalDataObj = { ...authResult };
+                if (authorized !== true) continue;
+                finalDataObj = { ...authData };
             }
             delete finalDataObj.apiKey;
             delete finalDataObj.authenticated;
