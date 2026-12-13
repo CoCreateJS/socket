@@ -45,7 +45,7 @@ async function fixture(t) {
     server.db = { execute: async request => {
         assert.equal(request.subscription, undefined);
         requests.push(request);
-        const result = await db.send({ ...request, ...scope });
+        const result = await db.execute({ ...request, ...scope });
         await socket.send({ ...result, log: false, socketId: request.socketId, clientId: request.clientId,
             serverId: server.id, workerId: server.workerId });
     } };
@@ -61,8 +61,8 @@ async function fixture(t) {
 
 test('CRUD awareness references index clients and route matching changes', async t => {
     const f = await fixture(t);
-    await f.db.send({ organizationId, storage: 'production', database: 'app', execute: 'db.array.create', array: { name: 'items' } });
-    const created = await f.db.send({ ...scope, execute: 'db.object.create', object: [{ value: 1 }, { value: 2 }] });
+    await f.db.execute({ organizationId, storage: 'production', database: 'app', execute: 'db.array.create', array: { name: 'items' } });
+    const created = await f.db.execute({ ...scope, execute: 'db.object.create', object: [{ value: 1 }, { value: 2 }] });
     const [first, second] = created.object;
     const a = f.client('a'), b = f.client('b'), c = f.client('c');
     f.client('unused');
@@ -85,13 +85,13 @@ test('CRUD awareness references index clients and route matching changes', async
 
 test('empty filtered reads do not register unseen object awareness references', async t => {
     const f = await fixture(t);
-    await f.db.send({ organizationId, storage: 'production', database: 'app', execute: 'db.array.create', array: { name: 'items' } });
+    await f.db.execute({ organizationId, storage: 'production', database: 'app', execute: 'db.array.create', array: { name: 'items' } });
     const a = f.client('a'), b = f.client('b'), c = f.client('c');
     await f.socket.Message(b, { execute: 'db.object.read', filter: { query: { value: 5 } } });
     await f.socket.Message(c, { execute: 'db.object.read', filter: { query: { value: 5 } } });
     assert.equal(f.socket.awareness.get(organizationId)?.size ?? 0, 0);
     b.userId = 'allowed'; c.userId = 'denied';
-    f.socket.authorize = { check: async (_, user) => user === 'denied' ? false : true };
+    f.socket.authorize = { request: async data => data.userId !== 'denied' };
     f.clear();
     await f.socket.Message(a, { execute: 'db.object.create', object: { value: 5 } });
     assert.equal(f.messages.get('a').length, 1);
@@ -101,8 +101,9 @@ test('empty filtered reads do not register unseen object awareness references', 
 
 test('clients cannot forge awareness references or choose a worker', async t => {
     const f = await fixture(t);
+    await f.db.execute({ organizationId, storage: 'production', database: 'app', execute: 'db.array.create', array: { name: 'items' } });
     const a = f.client('a');
-    await f.socket.Message(a, { execute: 'db.object.create', worker: 99, workerId: 99,
+    await f.socket.Message(a, { execute: 'db.object.create', array: 'items', worker: 99, workerId: 99,
         awareness: ['forged-reference'], object: { value: 1 } });
     assert.equal(f.requests[0].worker, undefined);
     assert.equal(f.requests[0].workerId, undefined);
