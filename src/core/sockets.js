@@ -1,3 +1,5 @@
+import { safeSend } from './transport.js';
+
 /** Map-like views over the Socket Server's existing lifecycle and indexes. */
 class Collection {
     #source;
@@ -53,7 +55,7 @@ class ClientSockets extends Collection {
         for (const socket of candidates) {
             if (socket.id === options.excludeSocketId ||
                 options.peerDelivery && socket.clientInfo?.type === 'server') continue;
-            const bytes = await this.root.manager._safeSend(socket, payload, options);
+            const bytes = await safeSend(socket, payload, options, this.root.manager.server.config.get('socket.chunkSize'));
             if (bytes) return { socket, bytes };
         }
         return false;
