@@ -67,7 +67,7 @@ const reconnectSchedules = new WeakMap();
 function sendEnvelope(socket, value, options, frameSize) {
     if (typeof socket.sendEnvelope === 'function')
         return socket.sendEnvelope(value, { ...options, frameSize });
-    return sendSocketSegments(socket, encodeSegments(value, options), { frameSize });
+    return sendSocketSegments(socket, encodeSegments(value, options), { frameSize, deadline: options.deadline });
 }
 
 function receiveEnvelope(socket, frame, isBinary, operators) {
@@ -702,7 +702,7 @@ const CoCreateSocketClient = {
                     outgoing = { ...data, apiKey: runtime.apiKey };
                 }
             }
-            await sendEnvelope(socket, outgoing, { operators: true }, getSocketFrameSize(config.get('socket.chunkSize')));
+            await sendEnvelope(socket, outgoing, { operators: true, deadline }, getSocketFrameSize(config.get('socket.chunkSize')));
             data.status = "sent";
             sent = true;
         }
