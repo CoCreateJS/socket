@@ -26,6 +26,7 @@ import { ObjectId, uid, uuid, getLocation } from "@cocreate/utils";
 import { on as sharedOn, once as sharedOnce, off as sharedOff, emit as sharedEmit } from "@cocreate/events/core";
 import { encodeSegments, decode, decodeSegments } from "@cocreate/coson";
 import config from "@cocreate/config";
+import { defaultSocketConfig, resolveSocketConfig } from "./core/config.js";
 import { getSocketFrameSize, sendSocketSegments, receiveSocketSegment, releaseSocketSegments, clearSocketSegments } from "./core/transport.js";
 import { receiveMessage } from "./core/receive.js";
 
@@ -194,7 +195,8 @@ const CoCreateSocketClient = {
  * @environment client
  * @environment server
  */
-    maxReconnectDelay: 600000,
+    socketConfig: defaultSocketConfig,
+    maxReconnectDelay: defaultSocketConfig.reconnect.maxDelay,
     /**
      *
  * @public
@@ -243,6 +245,7 @@ const CoCreateSocketClient = {
     },
 
     async init() {
+        this.socketConfig = await resolveSocketConfig(config, await config.get("organizationId"));
         this.clientId = await config.get("clientId");
         this.userId = await config.get("userId");
         this.clientInfo = await getLocation();
