@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { SocketServer } from '../../src/server.js';
+import Sockets from '../../src/core/sockets.js';
 import { decodeSegments } from '@cocreate/coson';
 import { receiveSocketSegment, releaseSocketSegments } from '../../src/core/transport.js';
 
@@ -14,6 +15,7 @@ function fixture() {
     manager.awareness = new Map();
     manager.organizations = new Map([['org', { clients }]]);
     manager.sockets = new Map();
+    manager.socketViews = new Sockets(manager);
     manager.server = {
         config: { get: () => undefined },
         usage: { send: data => usage.push(data) }, send() {},
@@ -154,19 +156,13 @@ test('socket payload data is preserved without participating in recipient select
     assert.deepEqual(delivered.socket, socket);
 });
 
-for (const lookup of ['no matches', 'no awareness', 'no organization', 'unregistered broadcast']) {
+for (const lookup of ['no matches', 'no awareness']) {
     test(`requester remains a recipient with ${lookup}`, async () => {
         const f = fixture();
         const origin = f.socket('origin');
         const data = { socketId: origin.id, awareness: ['missing'] };
         if (lookup === 'no awareness') {
             f.manager.server.db.execute = async () => ({ success: true, object: [] });
-        } else if (lookup === 'no organization') {
-            f.manager.organizations.clear();
-        } else if (lookup === 'unregistered broadcast') {
-            f.clients.clear();
-            delete data.awareness;
-            data.broadcast = true;
         }
         assert.deepEqual(await f.send(data), ['client']);
         assert.deepEqual(f.attempts, ['origin']);
@@ -193,6 +189,17 @@ test('socket send is local-only, resolves undefined, and preserves the routing e
     assert.deepEqual(data.filter.query, { _id: { $eq: '$userId' } });
     assert.deepEqual(f.attempts, ['one']);
 });
+
+for (const lookup of ['no organization', 'unregistered broadcast']) {
+    test(`requester is not delivered without an indexed organization recipient (${lookup})`, async () => {
+        const f = fixture();
+        const origin = f.socket('origin');
+        if (lookup === 'no organization') f.manager.organizations.clear();
+        else f.clients.clear();
+        assert.deepEqual(await f.send({ socketId: origin.id }), []);
+        assert.deepEqual(f.attempts, []);
+    });
+}
 
 test('destination resolution sends a remote worker through Socket Client with server hostname and port', async () => {
     const f = fixture();
@@ -419,6 +426,24 @@ test('server-peer response is delivered locally and acknowledged without redistr
     assert.equal(peer.lastMessage.uuid, 'peer-response');
     assert.equal(peer.lastMessage.response, true);
     assert.equal(outbound, 0);
+});
+
+test('ambiguous duplicate peer requests execute once and replay the correlated response', async () => {
+    const f = fixture();
+    const peer = f.socket('peer-socket', 'peer-server');
+    peer.clientInfo = { type: 'server', serverId: 'remote-server', workerId: 2 };
+    let executions = 0;
+    f.manager.server.operation = { execute: async () => {
+        executions++;
+        await new Promise(resolve => setTimeout(resolve, 10));
+        return { result: 'completed-once' };
+    } };
+    const request = { execute: 'operation.run', uuid: 'ambiguous-peer-request', organizationId: 'org' };
+    await Promise.all([f.manager.Message(peer, { ...request }), f.manager.Message(peer, { ...request })]);
+    assert.equal(executions, 1);
+    assert.equal(peer.lastMessage.uuid, request.uuid);
+    assert.equal(peer.lastMessage.result, 'completed-once');
+    assert.equal(peer.lastMessage.response, true);
 });
 
 test('client presence includes the runtime clusterId when available and omits it standalone', async () => {

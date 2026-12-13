@@ -68,3 +68,25 @@ test('Socket transport waits for buffered frames to drain before writing', async
     assert.ok(Date.now() - started >= 20);
     assert.equal(sends, 1);
 });
+
+test('Socket transport releases a stalled frame write at its delivery deadline', async () => {
+    const socket = { readyState: 1, send(_data, _options, _callback) {} };
+    await assert.rejects(
+        sendSocketSegments(socket, encodeSegments({ execute: 'stalled-write' }), {
+            frameSize: 64 * 1024, deadline: Date.now() + 25
+        }),
+        /deadline exceeded/
+    );
+});
+
+test('Socket transport does not send while backpressure lasts beyond the deadline', async () => {
+    let sends = 0;
+    const socket = { readyState: 1, bufferedAmount: 200_000, send() { sends++; } };
+    await assert.rejects(
+        sendSocketSegments(socket, encodeSegments({ execute: 'backpressure-deadline' }), {
+            frameSize: 64 * 1024, deadline: Date.now() + 25
+        }),
+        /deadline exceeded/
+    );
+    assert.equal(sends, 0);
+});

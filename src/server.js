@@ -102,6 +102,7 @@ export class SocketServer {
         this.serverId = server.id;
         this.closing = false;
         this.pendingRequests = new Map();
+        this.peerRequests = new Map();
         this.config = socketConfig;
         this.deferConfig = socketConfig.defer || {};
         this.isDeferActive = false;
@@ -1462,38 +1463,79 @@ export class SocketServer {
             }
 
             Object.defineProperty(data, Symbol.for("cocreate.socket.routed"), { value: true });
-            await receiveMessage(data, {
-                pendingRequests: this.pendingRequests,
-                emit: (event, payload) => this.emit(event, payload),
-                execute: async (moduleName, payload) => {
-                    if (payload.execute === "crdt" || payload.execute === "cursor") {
-                        await this.server.send(payload);
+            const peerRequestKey = isServerPeer && data.response !== true && data.uuid
+                ? `${socket.clientInfo?.serverId || socket.clientId}:${data.uuid}`
+                : null;
+            let peerRequest;
+            if (peerRequestKey) {
+                this.peerRequests ||= new Map();
+                const now = Date.now();
+                for (const [key, entry] of this.peerRequests) {
+                    if (entry.expires <= now) this.peerRequests.delete(key);
+                }
+                const existing = this.peerRequests.get(peerRequestKey);
+                if (existing) {
+                    const response = await existing.promise;
+                    if (response) await this._safeSend(socket, { ...response, socketId: socket.id,
+                        clientId: socket.clientId, organizationId });
+                    return;
+                }
+                const retryTimeout = Number(this.config?.retry?.timeout) > 0
+                    ? Number(this.config.retry.timeout)
+                    : defaultSocketConfig.retry.timeout;
+                if (this.peerRequests.size >= 2048) {
+                    await this._safeSend(socket, { execute: data.execute, uuid: data.uuid,
+                        response: true, success: false, error: ['Peer request capacity reached'] });
+                    return;
+                }
+                let resolvePeerRequest;
+                const promise = new Promise(resolve => { resolvePeerRequest = resolve; });
+                peerRequest = { promise, resolve: resolvePeerRequest, response: null,
+                    expires: Infinity, retention: retryTimeout };
+                this.peerRequests.set(peerRequestKey, peerRequest);
+            }
+            try {
+                await receiveMessage(data, {
+                    pendingRequests: this.pendingRequests,
+                    emit: (event, payload) => this.emit(event, payload),
+                    execute: async (moduleName, payload) => {
+                        if (payload.execute === "crdt" || payload.execute === "cursor") {
+                            await this.server.send(payload);
+                            return undefined;
+                        }
+                        const module = this.server[moduleName];
+                        if (typeof module?.execute === "function") {
+                            // Agent's second argument is a callback, while DB,
+                            // Workflow and Notification use the send option object.
+                            if (moduleName === "agent") return module.execute(payload);
+                            return module.execute(payload, { send: false, socket });
+                        }
+                        if (typeof module?.send === "function")
+                            return module.send(payload);
+                        if (typeof module === "function")
+                            return module(payload, { socket });
+                        if (payload.uuid)
+                            throw new Error("No server module can execute " + payload.execute + ".");
                         return undefined;
+                    },
+                    respond: response => {
+                        if (peerRequest) peerRequest.response = response;
+                        return this.send({
+                            ...response,
+                            socketId: socket.id,
+                            clientId: socket.clientId,
+                            organizationId: socket.organizationId,
+                            broadcastClient: false,
+                            broadcastSender: false
+                        });
                     }
-                    const module = this.server[moduleName];
-                    if (typeof module?.execute === "function") {
-                        // Agent's second argument is a callback, while DB,
-                        // Workflow and Notification use the send option object.
-                        if (moduleName === "agent") return module.execute(payload);
-                        return module.execute(payload, { send: false, socket });
-                    }
-                    if (typeof module?.send === "function")
-                        return module.send(payload);
-                    if (typeof module === "function")
-                        return module(payload, { socket });
-                    if (payload.uuid)
-                        throw new Error("No server module can execute " + payload.execute + ".");
-                    return undefined;
-                },
-                respond: response => this.send({
-                    ...response,
-                    socketId: socket.id,
-                    clientId: socket.clientId,
-                    organizationId: socket.organizationId,
-                    broadcastClient: false,
-                    broadcastSender: false
-                })
-            });
+                });
+            } finally {
+                if (peerRequest) {
+                    peerRequest.expires = Date.now() + peerRequest.retention;
+                    peerRequest.resolve(peerRequest.response);
+                }
+            }
 
         } catch (e) {
             console.log(e);

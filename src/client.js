@@ -674,6 +674,7 @@ const CoCreateSocketClient = {
     },
 
     async transmit(data, deadline = Infinity) {
+        if (Date.now() >= deadline) return false;
         const sockets = await this.getSockets(data);
         if (Date.now() >= deadline) return false;
         if (!sockets.length) return false;
