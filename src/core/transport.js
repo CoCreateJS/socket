@@ -10,15 +10,29 @@ export function getSocketFrameSize(value = config.get('socket.chunkSize')) {
     return kib * 1024;
 }
 
-async function sendMessage(socket, data, frameSize) {
-    while ((socket.bufferedAmount || 0) > Math.max(frameSize * 2, 128 * 1024))
-        await new Promise(resolve => setTimeout(resolve, 10));
+async function sendMessage(socket, data, frameSize, deadline = Infinity) {
+    const check = () => {
+        if (socket.readyState !== undefined && socket.readyState !== 1) throw new Error('Socket is not open');
+        if (Date.now() >= deadline) throw new Error('Socket write deadline exceeded');
+    };
+    while ((socket.bufferedAmount || 0) > Math.max(frameSize * 2, 128 * 1024)) {
+        check();
+        await new Promise(resolve => setTimeout(resolve, Math.min(10, deadline - Date.now())));
+    }
+    check();
     await new Promise((resolve, reject) => {
+        let timer;
+        const finish = error => {
+            clearTimeout(timer);
+            if (error) reject(error);
+            else resolve();
+        };
+        if (Number.isFinite(deadline)) timer = setTimeout(() => finish(new Error('Socket write deadline exceeded')), Math.max(0, deadline - Date.now()));
         try {
-            if (socket.send.length >= 3) socket.send(data, {}, error => error ? reject(error) : resolve());
-            else if (socket.send.length === 2) socket.send(data, error => error ? reject(error) : resolve());
-            else { socket.send(data); resolve(); }
-        } catch (error) { reject(error); }
+            if (socket.send.length >= 3) socket.send(data, {}, finish);
+            else if (socket.send.length === 2) socket.send(data, finish);
+            else { socket.send(data); finish(); }
+        } catch (error) { finish(error); }
     });
 }
 
@@ -37,11 +51,11 @@ export async function sendSocketSegments(socket, segments, options = {}) {
         binaryIds,
         value: JSON.parse(segments.json)
     });
-    await sendMessage(socket, envelope, frameSize);
+    await sendMessage(socket, envelope, frameSize, options.deadline);
     let sent = envelope.length;
     for (let i = 0; i < segments.binaries.length; i++) {
         for (const segment of createSegments(segments.binaries[i], frameSize, { id: binaryIds[i] })) {
-            await sendMessage(socket, segment, frameSize);
+            await sendMessage(socket, segment, frameSize, options.deadline);
             sent += segment.byteLength;
         }
     }
@@ -92,7 +106,7 @@ export async function safeSend(socket, payload, options = { operators: false }, 
         const frameSize = getSocketFrameSize(chunkSize);
         if (typeof socket.sendEnvelope === 'function')
             return await socket.sendEnvelope(payload, { ...options, frameSize });
-        return await sendSocketSegments(socket, encodeSegments(payload, options), { frameSize });
+        return await sendSocketSegments(socket, encodeSegments(payload, options), { frameSize, deadline: options.deadline });
     } catch (error) {
         console.error('[@cocreate/socket] Error safely writing to socket:', error);
         return false;
