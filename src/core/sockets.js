@@ -49,6 +49,15 @@ class ClientSockets extends Collection {
             organizationId: { value: organizationId }
         });
     }
+    async send(payload, options = {}, candidates = this.values()) {
+        for (const socket of candidates) {
+            if (socket.id === options.excludeSocketId ||
+                options.peerDelivery && socket.clientInfo?.type === 'server') continue;
+            const bytes = await this.root.manager._safeSend(socket, payload, options);
+            if (bytes) return { socket, bytes };
+        }
+        return false;
+    }
     add(socket) {
         if (socket.clientId !== this.clientId ||
             (this.organizationId !== undefined && socket.organizationId !== this.organizationId)) {
