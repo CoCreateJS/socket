@@ -628,7 +628,13 @@ const CoCreateSocketClient = {
             reject(new Error(`A Socket request with UUID ${UUID} is already pending.`));
             return;
         }
-        this.addListener(UUID, resolve, reject, options.timeoutMs);
+        const peer = this.clientInfo?.type === 'server';
+        const retry = this.socketConfig?.retry ?? defaultSocketConfig.retry;
+        const configuredTimeout = Number.isFinite(retry.timeout) && retry.timeout > 0 ? retry.timeout : 10000;
+        const timeout = peer ? Math.min(configuredTimeout,
+            Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : configuredTimeout) : options.timeoutMs;
+        const deadline = peer ? Date.now() + timeout : Infinity;
+        this.addListener(UUID, resolve, reject, timeout);
         this.pendingMessages.set(UUID, data);
         if (this.deferActive && isApplicationMessage(data)) {
             delete data.status;
@@ -641,6 +647,18 @@ const CoCreateSocketClient = {
 
         let sent;
         try {
+            if (peer) {
+                const backoff = createBackoff(retry);
+                while (this.pendingRequests.has(UUID) && Date.now() < deadline) {
+                    sent = await this.transmit(data, deadline);
+                    if (sent || !this.pendingRequests.has(UUID)) return;
+                    await new Promise(resolve => setTimeout(resolve,
+                        Math.max(0, Math.min(backoff.next(), deadline - Date.now()))));
+                }
+                if (this.pendingRequests.has(UUID))
+                    this.rejectPendingMessage(UUID, new Error('Peer delivery deadline exceeded.'));
+                return;
+            }
             sent = await this.transmit(data);
         } catch (error) {
             this.rejectPendingMessage(UUID, error);
@@ -653,8 +671,9 @@ const CoCreateSocketClient = {
         }
     },
 
-    async transmit(data) {
+    async transmit(data, deadline = Infinity) {
         const sockets = await this.getSockets(data);
+        if (Date.now() >= deadline) return false;
         if (!sockets.length) return false;
         let sent = false;
         for (const socket of sockets) {
@@ -664,7 +683,11 @@ const CoCreateSocketClient = {
                 this.serverOrganization &&
                 this.serverStorage &&
                 this.organizationBalance
-            )) return false;
+            )) {
+                if (deadline !== Infinity) continue;
+                return false;
+            }
+            if (Date.now() >= deadline) return sent;
 
             delete data.status;
             let outgoing = data;
