@@ -204,7 +204,8 @@ export class WebSocket extends EventEmitter {
     get bufferedAmount() { return this.stream.writableLength ?? 0; }
     sendEnvelope(value, options = {}) {
         return sendSocketSegments(this, encodeSegments(value, { operators: options.operators ?? false }), {
-            frameSize: options.frameSize
+            frameSize: options.frameSize,
+            deadline: options.deadline
         });
     }
     receiveEnvelope(data, isBinary, options = {}) {
