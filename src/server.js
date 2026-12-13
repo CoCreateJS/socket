@@ -29,6 +29,7 @@ import { getSocketFrameSize, sendSocketSegments, receiveSocketSegment, releaseSo
 import { on as eventsOn, once as eventsOnce, off as eventsOff, emit as eventsEmit } from '@cocreate/events/core';
 import { receiveMessage } from './core/receive.js';
 import SocketClient from './client.js';
+import Sockets from './core/sockets.js';
 
 import { defaultSocketConfig, resolveSocketConfig } from './core/config.js';
 const socketProtocolExecutes = new Set(['connect', 'disconnect', 'defer', 'heartbeat', 'ping', 'pong', 'Access Denied']);
@@ -115,6 +116,7 @@ export class SocketServer {
         this.clients = new Map();
         this.clientWrites = new Map();
         this.sockets = new Map();
+        this.socketViews = new Sockets(this);
         this.awareness = new Map();
         this.users = new Map();
 
@@ -1711,20 +1713,16 @@ export class SocketServer {
             delete finalDataObj.apiKey;
             delete finalDataObj.authenticated;
 
-            for (const recipientSocket of sockets) {
-                if (recipientSocket.id === options.excludeSocketId ||
-                    options.peerDelivery && recipientSocket.clientInfo?.type === 'server') continue;
-                const bytes = await this._safeSend(recipientSocket, finalDataObj, options);
-                if (!bytes) continue;
-
+            const client = this.socketViews.organizations.get(data.organizationId)?.clients.get(clientId);
+            const delivery = await client?.send(finalDataObj, options, sockets);
+            if (delivery) {
                 sent.push(clientId);
                 this.server.usage.send({
-                    organizationId: recipientSocket.organizationId,
+                    organizationId: delivery.socket.organizationId,
                     type: "egress",
                     payload: finalDataObj,
-                    bytes
+                    bytes: delivery.bytes
                 });
-                break;
             }
         }
 
