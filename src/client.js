@@ -282,7 +282,7 @@ const CoCreateSocketClient = {
 
     set(socket) {
         this.socketsByUrl.set(socket.url, socket);
-        this.socketsById.set(socket.id, socket);
+        if (socket.id !== undefined) this.socketsById.set(socket.id, socket);
     },
 
     get(key) {
@@ -314,9 +314,10 @@ const CoCreateSocketClient = {
         const urls = await this.getUrls(data);
         for (let url of urls) {
             let socket = this.get(url);
-            if (socket) return;
+            if (socket) continue;
 
-            this.set({ url });
+            const placeholder = { url };
+            this.set(placeholder);
 
             try {
                 let token = null;
@@ -358,7 +359,8 @@ const CoCreateSocketClient = {
                 this.set(socket);
             } catch (error) {
                 console.error("[@cocreate/socket] Connection setup failed:", error);
-                return;
+                if (this.get(url) === placeholder) this.reconnect(data, placeholder);
+                continue;
             }
 
             const notifyDisconnect = (event) => {
@@ -636,7 +638,7 @@ const CoCreateSocketClient = {
         const deadline = peer ? Date.now() + timeout : Infinity;
         this.addListener(UUID, resolve, reject, timeout);
         this.pendingMessages.set(UUID, data);
-        if (this.deferActive && isApplicationMessage(data)) {
+        if (!peer && this.deferActive && isApplicationMessage(data)) {
             delete data.status;
             if (this.enqueueDeferred(data) && this.connected &&
                 !this.deferTimer && !this.deferredProbeUuid) {
@@ -650,7 +652,7 @@ const CoCreateSocketClient = {
             if (peer) {
                 const backoff = createBackoff(retry);
                 while (this.pendingRequests.has(UUID) && Date.now() < deadline) {
-                    sent = await this.transmit(data, deadline);
+                    sent = this.deferActive && isApplicationMessage(data) ? false : await this.transmit(data, deadline);
                     if (sent || !this.pendingRequests.has(UUID)) return;
                     await new Promise(resolve => setTimeout(resolve,
                         Math.max(0, Math.min(backoff.next(), deadline - Date.now()))));
@@ -679,7 +681,7 @@ const CoCreateSocketClient = {
         for (const socket of sockets) {
             data.socketId = socket.id;
             if (!(
-                socket.connected &&
+                socket.readyState === 1 && socket.connected &&
                 this.serverOrganization &&
                 this.serverStorage &&
                 this.organizationBalance
