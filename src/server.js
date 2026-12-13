@@ -30,17 +30,8 @@ import { on as eventsOn, once as eventsOnce, off as eventsOff, emit as eventsEmi
 import { receiveMessage } from './core/receive.js';
 import SocketClient from './client.js';
 
-const defaultSocketConfig = { defer: { memory: { on: 85, off: 80 }, duration: 3000 } };
+import { defaultSocketConfig, resolveSocketConfig } from './core/config.js';
 const socketProtocolExecutes = new Set(['connect', 'disconnect', 'defer', 'heartbeat', 'ping', 'pong', 'Access Denied']);
-
-function mergeConfig(target, source) {
-    for (const [key, value] of Object.entries(source || {})) {
-        if (value && typeof value === 'object' && !Array.isArray(value)) {
-            target[key] = mergeConfig({ ...(target[key] || {}) }, value);
-        } else if (value !== undefined) target[key] = value;
-    }
-    return target;
-}
 
 function parseCookies(header = "") {
     const cookies = {};
@@ -141,6 +132,7 @@ export class SocketServer {
             configQueue: new Map()
         });
         Object.defineProperty(this.client, 'serverRuntime', { value: server });
+        this.client.socketConfig = this.config;
         this.client.clientId = createUUID();
         this.client.clientInfo = {
             ...SocketClient.clientInfo,
@@ -266,13 +258,7 @@ export class SocketServer {
     }
 
     static async init(server) {
-        const socketConfig = mergeConfig({}, defaultSocketConfig);
-        const systemConfig = await server.config?.get?.('socket');
-        if (systemConfig) mergeConfig(socketConfig, systemConfig);
-        if (server.organizationId) {
-            const databaseConfig = await server.config?.query?.('socket');
-            if (databaseConfig) mergeConfig(socketConfig, databaseConfig);
-        }
+        const socketConfig = await resolveSocketConfig(server.config, server.organizationId);
         return new SocketServer(server, socketConfig);
     }
 
