@@ -1,3 +1,11 @@
+## [4.1.2](https://github.com/CoCreateJS/socket/compare/v4.1.1...v4.1.2) (2026-12-13)
+
+
+### Bug Fixes
+
+* isolate built-in outbound socket client state ([33b7607](https://github.com/CoCreateJS/socket/commit/33b760757564c69f260389d0ff395a5674b87af3))
+* use getLocation utility in socket client ([d215dac](https://github.com/CoCreateJS/socket/commit/d215dac6b10239afe554d015968a7f3013cabbb0))
+
 ## [4.1.1](https://github.com/CoCreateJS/socket/compare/v4.1.0...v4.1.1) (2026-12-10)
 
 
