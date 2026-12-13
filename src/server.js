@@ -24,8 +24,8 @@ import { WebSocket, WebSocketServer } from './core/index.js';
 import { URL } from 'node:url';
 import { uuid as createUUID } from '@cocreate/utils';
 import { addAwareness, clearAwareness, getAwareness, removeAwareness } from '@cocreate/utils/awareness';
-import { encodeSegments, decode, decodeSegments } from '@cocreate/coson';
-import { getSocketFrameSize, sendSocketSegments, receiveSocketSegment, releaseSocketSegments, clearSocketSegments } from './core/transport.js';
+import { decode, decodeSegments } from '@cocreate/coson';
+import { safeSend, receiveSocketSegment, releaseSocketSegments, clearSocketSegments } from './core/transport.js';
 import { on as eventsOn, once as eventsOnce, off as eventsOff, emit as eventsEmit } from '@cocreate/events/core';
 import { receiveMessage } from './core/receive.js';
 import SocketClient from './client.js';
@@ -1772,20 +1772,11 @@ export class SocketServer {
         return options.returnRecipients ? sent : undefined;
     }
 
-    // Helper to send payloads safely on valid connections without throwing frame failures
-    async _safeSend(socket, payload, options = { operators: false }) {
-        try {
-            if (socket && socket.readyState === WebSocket.OPEN) {
-                const frameSize = getSocketFrameSize(this.server.config.get('socket.chunkSize'));
-                if (typeof socket.sendEnvelope === 'function')
-                    return await socket.sendEnvelope(payload, { ...options, frameSize });
-                return await sendSocketSegments(socket, encodeSegments(payload, options), { frameSize });
-            }
-        } catch (err) {
-            console.error("[@cocreate/socket] Error safely writing to socket:", err);
-        }
-        return false;
+    // Direct protocol writes use the same physical transport as logical clients.
+    _safeSend(socket, payload, options = { operators: false }) {
+        return safeSend(socket, payload, options, this.server.config.get('socket.chunkSize'));
     }
+
 }
 
 export default SocketServer;
