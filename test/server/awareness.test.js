@@ -21,7 +21,7 @@ async function fixture(t) {
     server.workers.awareness = new Map();
     const requests = [];
     server.send = async payload => payload;
-    const db = await createRuntime(server, { directory });
+    const db = await createRuntime(server, { config: { persistencePath: directory } });
     const socket = new SocketServer(server);
     server.socket = socket;
     const messages = new Map();
@@ -51,8 +51,8 @@ async function fixture(t) {
     } };
     t.after(async () => {
         socket.close();
-        await db.trees.close();
         await db.persistence?.close();
+        await db.trees.close();
         for (const [event, listeners] of previous)
             for (const listener of process.listeners(event)) if (!listeners.includes(listener)) process.removeListener(event, listener);
         await rm(directory, { recursive: true, force: true });
