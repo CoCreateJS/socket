@@ -78,21 +78,6 @@ const hasAwarenessRouting = data => data.success !== false && !data.error &&
 const rowsFrom = result => [result?.object, result?.data, result].find(Array.isArray) || [];
 const errorsInResult = result => Array.isArray(result?.error) ? result.error.length : result?.error;
 
-function workerIds(record) {
-    const ids = new Set();
-    if (record?.workerId != null) ids.add(String(record.workerId));
-    for (const [key, value] of Object.entries(record?.workers || {})) {
-        if (value === false || value?.active === false) continue;
-        let id = value?.workerId;
-        if (id == null && key.startsWith('worker-')) {
-            try { id = JSON.parse(Buffer.from(key.slice(7), 'base64url').toString())[1]; } catch {}
-        }
-        if (id != null) ids.add(String(id));
-        else if (key.startsWith('worker-')) ids.add('0');
-    }
-    return [...ids];
-}
-
 /**
  *
  * @public
@@ -797,14 +782,16 @@ export class SocketServer {
         const records = [];
         for (const record of rowsFrom(result)) {
             const clientId = record.clientId;
-            const serverId = record.serverId ?? record.clientInfo?.serverId;
+            const serverId = record.type === 'server' ? record.serverId : this.serverId;
             if (!serverId) continue;
             const clusterId = record.clusterId ?? record.clientInfo?.clusterId ??
                 (this.server.clusterId ?? this.server.cluster_id);
-            const ids = workerIds(record);
+            const ids = record.type === 'server'
+                ? [...new Set([record.workerId, ...Object.values(record.workers || {})
+                    .filter(worker => worker && worker.active !== false && String(worker.serverId) === String(serverId))
+                    .map(worker => worker.workerId)].filter(id => id != null).map(String))]
+                : [String(this.workerId ?? 0)];
             for (const workerId of ids) {
-                if (record.type !== 'server' &&
-                    (String(serverId) !== String(this.serverId) || String(workerId) !== String(this.workerId ?? 0))) continue;
                 if (data.server !== undefined && !matchesTarget(data.server, serverId)) continue;
                 if (data.worker !== undefined && !matchesTarget(data.worker, workerId)) continue;
                 if (data.cluster !== undefined && !matchesTarget(data.cluster, clusterId)) continue;
