@@ -758,6 +758,12 @@ export class SocketServer {
                 { [`workers.worker-${localWorkerKey}.serverId`]: this.serverId }
             ]
         };
+        const currentCluster = this.server.clusterId ?? this.server.cluster_id;
+        const clusterTarget = data.cluster === undefined && !scoped ? currentCluster : data.cluster;
+        if (clusterTarget != null && clusterTarget !== '' &&
+            !(Array.isArray(clusterTarget) && !clusterTarget.length)) {
+            query.clusterId = { $in: targetValues(clusterTarget) };
+        }
         if (awarenessSupplied) {
             const result = await this.server.db.execute({
                 execute: 'db.object.read',
@@ -794,7 +800,6 @@ export class SocketServer {
             for (const workerId of ids) {
                 if (data.server !== undefined && !matchesTarget(data.server, serverId)) continue;
                 if (data.worker !== undefined && !matchesTarget(data.worker, workerId)) continue;
-                if (data.cluster !== undefined && !matchesTarget(data.cluster, clusterId)) continue;
                 records.push({ clientId, serverId, workerId, clusterId, type: record.type,
                     host: record.host || record.clientInfo?.host || data.host || this.server.host,
                     port: Number(record.workerHttpsPort ?? record.clientInfo?.workerHttpsPort ??
@@ -815,10 +820,9 @@ export class SocketServer {
             return items.filter(item => matchesTarget(selector, item[key]));
         };
 
-        let candidates = records;
-        const currentCluster = this.server.clusterId ?? this.server.cluster_id;
-        if (data.cluster === undefined && !scoped) candidates = candidates.filter(item => String(item.clusterId ?? '') === String(currentCluster ?? ''));
-        candidates = select(candidates, 'clusterId', data.cluster, data.cluster === undefined && !scoped, currentCluster);
+        const candidates = data.cluster === ''
+            ? select(records, 'clusterId', '', false, currentCluster)
+            : records;
 
         const out = new Map();
         const byCluster = new Map();
