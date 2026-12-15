@@ -757,7 +757,6 @@ export class SocketServer {
             selectors[field] = Array.isArray(data[field]) ? [...new Set(resolved.map(String))] : resolved[0];
         }
         data = selectors;
-        const origin = this.sockets.get(data.socketId);
         const clientTarget = data.client;
         const awarenessSupplied = hasAwarenessRouting(data);
         const explicitClient = clientTarget !== undefined;
@@ -824,29 +823,17 @@ export class SocketServer {
         const visitedRoutes = new Set(Array.isArray(data._socketRoute) ? data._socketRoute : []);
 
         const select = (items, key, selector, defaultOne, preferred) => {
-            const groups = new Map();
-            for (const item of items) {
-                const value = String(item[key]);
-                if (!groups.has(value)) groups.set(value, []);
-                groups.get(value).push(item);
+            if (selector === undefined && !defaultOne) return items;
+            if (selector === '' || selector === undefined) {
+                const wanted = items.find(item => preferred != null && String(item[key]) === String(preferred)) ?? items[0];
+                return wanted ? items.filter(item => String(item[key]) === String(wanted[key])) : [];
             }
-            if (selector === undefined) {
-                if (!defaultOne) return items;
-                const wanted = preferred != null && groups.has(String(preferred)) ? String(preferred) : groups.keys().next().value;
-                return wanted == null ? [] : groups.get(wanted);
-            }
-            if (selector === '') {
-                const wanted = preferred != null && groups.has(String(preferred)) ? String(preferred) : groups.keys().next().value;
-                return wanted == null ? [] : groups.get(wanted);
-            }
-            if (Array.isArray(selector) && selector.length === 0) return items;
             return items.filter(item => matchesTarget(selector, item[key]));
         };
 
         let candidates = records;
         const currentCluster = this.server.clusterId ?? this.server.cluster_id;
         if (data.cluster === undefined && !scoped) candidates = candidates.filter(item => String(item.clusterId ?? '') === String(currentCluster ?? ''));
-        else if (data.cluster === '') candidates = select(candidates, 'clusterId', '', false, currentCluster);
         candidates = select(candidates, 'clusterId', data.cluster, data.cluster === undefined && !scoped, currentCluster);
 
         const out = new Map();
