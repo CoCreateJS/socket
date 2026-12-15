@@ -811,7 +811,9 @@ export class SocketServer {
                     .map(worker => worker.workerId)].filter(id => id != null).map(String))]
                 : [String(this.workerId ?? 0)];
             for (const workerId of ids) {
-                if (data.worker !== undefined && !matchesTarget(data.worker, workerId)) continue;
+                const external = String(clusterId ?? '') !== String(currentCluster ?? '');
+                if (!external && String(serverId) === String(this.serverId) &&
+                    data.worker !== undefined && !matchesTarget(data.worker, workerId)) continue;
                 records.push({ clientId, serverId, workerId, clusterId, type: record.type,
                     host: record.host || record.clientInfo?.host || data.host || this.server.host,
                     port: Number(record.workerHttpsPort ?? record.clientInfo?.workerHttpsPort ??
