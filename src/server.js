@@ -762,9 +762,9 @@ export class SocketServer {
         const explicitClient = clientTarget !== undefined;
         const scoped = awarenessSupplied || explicitClient;
         const hasSelectors = scoped || ['cluster', 'server', 'worker'].some(key => data[key] !== undefined);
-        if (!hasSelectors || !data.organizationId || !this.server.db?.execute) return [];
+        if (!hasSelectors || !this.server.db?.execute) return [];
 
-        const scope = { organizationId: data.organizationId, host: data.host || this.server.host };
+        const scope = { organizationId: data.organizationId, host: data.host };
         const localWorkerKey = Buffer.from(JSON.stringify([this.serverId, this.workerId ?? null])).toString('base64url');
         const query = {
             active: true,
@@ -812,7 +812,7 @@ export class SocketServer {
                 if (data.worker !== undefined && !matchesTarget(data.worker, workerId)) continue;
                 if (data.cluster !== undefined && !matchesTarget(data.cluster, clusterId)) continue;
                 records.push({ clientId, serverId, workerId, clusterId, type: record.type,
-                    host: record.host || record.clientInfo?.host || scope.host,
+                    host: record.host || record.clientInfo?.host || data.host || this.server.host,
                     port: Number(record.workerHttpsPort ?? record.clientInfo?.workerHttpsPort ??
                         Number(this.server.config?.get?.('ports.workerBase') ?? this.server.config?.get?.('ports')?.workerBase ?? 8000) + Number(workerId)) });
             }
