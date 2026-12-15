@@ -862,27 +862,13 @@ export class SocketServer {
                         String(representative.workerId) === String(this.workerId ?? 0);
                     if (visitedRoutes.has(routeKey) && !localWorker) continue;
                     const scopeSelectors = {};
-                    if (externalCluster) {
+                    if (externalCluster || !localWorker) {
                         scopeSelectors.cluster = representative.clusterId;
-                        if (data.server !== undefined) scopeSelectors.server = Array.isArray(data.server)
-                            ? [...data.server] : data.server;
-                        if (data.worker !== undefined) scopeSelectors.worker = Array.isArray(data.worker)
-                            ? [...data.worker] : data.worker;
-                        if (clientTarget !== undefined) scopeSelectors.client = Array.isArray(clientTarget)
-                            ? [...clientTarget] : clientTarget;
-                        if (awarenessSupplied) scopeSelectors.awareness = [...data.awareness];
-                    } else if (String(representative.serverId) !== String(this.serverId)) {
-                        scopeSelectors.cluster = representative.clusterId;
-                        scopeSelectors.server = representative.serverId;
-                        if (data.worker !== undefined) scopeSelectors.worker = Array.isArray(data.worker)
-                            ? [...data.worker] : data.worker;
-                        if (clientTarget !== undefined) scopeSelectors.client = Array.isArray(clientTarget)
-                            ? [...clientTarget] : clientTarget;
-                        if (awarenessSupplied) scopeSelectors.awareness = [...data.awareness];
-                    } else if (!localWorker) {
-                        scopeSelectors.cluster = representative.clusterId;
-                        scopeSelectors.server = representative.serverId;
-                        scopeSelectors.worker = representative.workerId;
+                        if (!externalCluster) scopeSelectors.server = representative.serverId;
+                        else if (data.server !== undefined) scopeSelectors.server = data.server;
+                        if (!externalCluster && String(representative.serverId) === String(this.serverId))
+                            scopeSelectors.worker = representative.workerId;
+                        else if (data.worker !== undefined) scopeSelectors.worker = data.worker;
                         if (clientTarget !== undefined) scopeSelectors.client = clientTarget;
                         if (awarenessSupplied) scopeSelectors.awareness = data.awareness;
                     }
