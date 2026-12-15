@@ -23,7 +23,7 @@
 import { WebSocket, WebSocketServer } from './core/index.js';
 import { URL } from 'node:url';
 import { uuid as createUUID } from '@cocreate/utils';
-import { addAwareness, clearAwareness, getAwareness, removeAwareness } from '@cocreate/utils/awareness';
+import { addAwareness, clearAwareness, removeAwareness } from '@cocreate/utils/awareness';
 import { decode, decodeSegments } from '@cocreate/coson';
 import { safeSend, receiveSocketSegment, releaseSocketSegments, clearSocketSegments } from './core/transport.js';
 import { on as eventsOn, once as eventsOnce, off as eventsOff, emit as eventsEmit } from '@cocreate/events/core';
@@ -1698,20 +1698,8 @@ export class SocketServer {
         } catch (error) {
             console.error('[@cocreate/socket] Destination lookup failed:', error.message);
         }
-        const destinationIds = [...new Set(destinations.filter(destination => destination.local)
+        const localClientIds = [...new Set(destinations.filter(destination => destination.local)
             .flatMap(destination => destination.clientIds || [destination.clientId]).filter(Boolean))];
-        if (hasAwarenessRouting(data)) {
-            const localWorker = String(this.workerId ?? 0);
-            const localCluster = this.server.clusterId ?? this.server.cluster_id;
-            for (const clientId of getAwareness(this.awareness, data.organizationId, data.awareness)) {
-                if (this.organizations.get(data.organizationId)?.clients?.get(clientId)?.size &&
-                    matchesTarget(data.client, clientId) && matchesTarget(data.server, this.serverId) &&
-                    matchesTarget(data.worker, localWorker) && matchesTarget(data.cluster, localCluster)) {
-                    destinationIds.push(clientId);
-                }
-            }
-        }
-        const localClientIds = [...new Set(destinationIds)];
         const localData = { ...data, awareness: undefined,
             ...(destinations.length || localClientIds.length ? { client: localClientIds } : {}) };
         const clients = this.getClients(localData);
