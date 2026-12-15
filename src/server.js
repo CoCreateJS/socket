@@ -825,17 +825,13 @@ export class SocketServer {
             String(a.clientId).localeCompare(String(b.clientId)));
         const visitedRoutes = new Set(Array.isArray(data._socketRoute) ? data._socketRoute : []);
 
-        const select = (items, key, selector, defaultOne, preferred) => {
-            if (selector === undefined && !defaultOne) return items;
-            if (selector === '' || selector === undefined) {
-                const wanted = items.find(item => preferred != null && String(item[key]) === String(preferred)) ?? items[0];
-                return wanted ? items.filter(item => String(item[key]) === String(wanted[key])) : [];
-            }
-            return items.filter(item => matchesTarget(selector, item[key]));
+        const select = (items, key, preferred) => {
+            const wanted = items.find(item => preferred != null && String(item[key]) === String(preferred)) ?? items[0];
+            return wanted ? items.filter(item => String(item[key]) === String(wanted[key])) : [];
         };
 
         const candidates = data.cluster === ''
-            ? select(records, 'clusterId', '', false, currentCluster)
+            ? select(records, 'clusterId', currentCluster)
             : records;
 
         const out = [];
@@ -848,9 +844,9 @@ export class SocketServer {
         for (const clusterItems of byCluster.values()) {
             const externalCluster = String(clusterItems[0]?.clusterId ?? '') !== String(currentCluster ?? '');
             let selected = clusterItems;
-            if (externalCluster) selected = select(selected, 'serverId', '', false);
+            if (externalCluster) selected = select(selected, 'serverId');
             else if (data.server === '' || (data.server === undefined && !scoped))
-                selected = select(selected, 'serverId', '', false, this.serverId);
+                selected = select(selected, 'serverId', this.serverId);
 
             const serverGroups = new Map();
             for (const item of selected) {
@@ -861,9 +857,9 @@ export class SocketServer {
             for (const serverItems of serverGroups.values()) {
                 const remoteServer = String(serverItems[0]?.serverId) !== String(this.serverId);
                 const selectedWorkers = externalCluster || remoteServer
-                    ? select(serverItems, 'workerId', '', false)
+                    ? select(serverItems, 'workerId')
                     : data.worker === '' || (data.worker === undefined && !scoped)
-                        ? select(serverItems, 'workerId', '', false, this.workerId ?? 0)
+                        ? select(serverItems, 'workerId', this.workerId ?? 0)
                         : serverItems;
                 const workerGroups = new Map();
                 for (const item of selectedWorkers) {
