@@ -796,15 +796,12 @@ export class SocketServer {
 
         const records = [];
         for (const record of rowsFrom(result)) {
-            if (record?.active !== true && record?.active !== 'true') continue;
-            const clientId = record.clientId ?? record.uuid;
-            if (clientTarget !== undefined && !matchesTarget(clientTarget, clientId)) continue;
+            const clientId = record.clientId;
             const serverId = record.serverId ?? record.clientInfo?.serverId;
             if (!serverId) continue;
             const clusterId = record.clusterId ?? record.clientInfo?.clusterId ??
                 (this.server.clusterId ?? this.server.cluster_id);
             const ids = workerIds(record);
-            if (!ids.length && record.workerId != null) ids.push(String(record.workerId));
             for (const workerId of ids) {
                 if (record.type !== 'server' &&
                     (String(serverId) !== String(this.serverId) || String(workerId) !== String(this.workerId ?? 0))) continue;
@@ -849,7 +846,6 @@ export class SocketServer {
             if (externalCluster) selected = select(selected, 'serverId', '', false);
             else if (!scoped) selected = select(selected, 'serverId', data.server, true, this.serverId);
             else if (data.server !== undefined) selected = select(selected, 'serverId', data.server, false, this.serverId);
-            if (clientTarget !== undefined) selected = select(selected, 'clientId', clientTarget, false);
 
             const serverGroups = new Map();
             for (const item of selected) {
