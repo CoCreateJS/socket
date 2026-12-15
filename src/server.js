@@ -764,6 +764,19 @@ export class SocketServer {
             !(Array.isArray(clusterTarget) && !clusterTarget.length)) {
             query.clusterId = { $in: targetValues(clusterTarget) };
         }
+        if (data.server !== undefined && data.server !== '' &&
+            !(Array.isArray(data.server) && !data.server.length)) {
+            const servers = targetValues(data.server);
+            query.$or = [
+                { type: 'server', $or: [
+                    { clusterId: { $ne: currentCluster } },
+                    { serverId: { $in: servers } }
+                ] },
+                ...(matchesTarget(data.server, this.serverId)
+                    ? [{ [`workers.worker-${localWorkerKey}.serverId`]: this.serverId }]
+                    : [])
+            ];
+        }
         if (awarenessSupplied) {
             const result = await this.server.db.execute({
                 execute: 'db.object.read',
@@ -798,7 +811,6 @@ export class SocketServer {
                     .map(worker => worker.workerId)].filter(id => id != null).map(String))]
                 : [String(this.workerId ?? 0)];
             for (const workerId of ids) {
-                if (data.server !== undefined && !matchesTarget(data.server, serverId)) continue;
                 if (data.worker !== undefined && !matchesTarget(data.worker, workerId)) continue;
                 records.push({ clientId, serverId, workerId, clusterId, type: record.type,
                     host: record.host || record.clientInfo?.host || data.host || this.server.host,
