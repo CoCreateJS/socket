@@ -765,17 +765,24 @@ export class SocketServer {
         const scope = { organizationId: data.organizationId, host: data.host || this.server.host };
         let awarenessRoutes;
         if (awarenessSupplied) {
-            const result = await this.server.db.execute({
-                execute: 'db.object.read', array: 'awareness', ...scope,
-                filter: { query: { leafId: { $in: [...new Set(data.awareness)] } }, limit: 0 }
-            }, { send: false });
-            if (!result || result.success === false || errorsInResult(result)) return [];
             awarenessRoutes = new Set();
-            for (const entry of rowsFrom(result)) {
-                if (!entry?.serverId) continue;
-                const workers = Array.isArray(entry.workers) ? entry.workers : [];
-                if (!workers.length) awarenessRoutes.add(`${entry.serverId}:*`);
-                for (const worker of workers) awarenessRoutes.add(`${entry.serverId}:${worker}`);
+            const query = { resourceId: { $in: [...new Set(data.awareness)] } };
+            for (const array of ['root', 'leaf']) {
+                const result = await this.server.db.execute({
+                    execute: 'db.object.read',
+                    organizationId: data.organizationId,
+                    storage: 'system',
+                    database: 'awareness',
+                    array,
+                    filter: { query, limit: 0 }
+                }, { send: false });
+                if (!result || result.success === false || errorsInResult(result)) return [];
+                for (const entry of rowsFrom(result)) {
+                    if (!entry?.serverId) continue;
+                    const workers = Array.isArray(entry.workers) ? entry.workers : [];
+                    if (!workers.length) awarenessRoutes.add(`${entry.serverId}:*`);
+                    for (const worker of workers) awarenessRoutes.add(`${entry.serverId}:${worker}`);
+                }
             }
         }
 
