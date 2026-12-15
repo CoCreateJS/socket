@@ -1594,9 +1594,9 @@ export class SocketServer {
         if (hasAwarenessRouting(data)) cleanData.broadcastClient = true;
 
         const origin = data.response === true && data.uuid ? client.get(data.socketId) : undefined;
-        const sockets = origin
-            ? [origin, ...[...client.values()].filter(socket => socket !== origin)]
-            : client.values();
+        const sockets = [...client.values()];
+        const socketIdIndex = sockets.findIndex(socket => socket.id === cleanData.socketId);
+        if (socketIdIndex > 0) sockets.unshift(sockets.splice(socketIdIndex, 1)[0]);
         const sent = [];
         for (const socket of sockets) {
             if (socket.id === options.excludeSocketId ||
