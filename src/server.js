@@ -756,7 +756,9 @@ export class SocketServer {
         data = selectors;
         const origin = this.sockets.get(data.socketId);
         const clientTarget = data.client;
-        const awarenessSupplied = Array.isArray(data.awareness) && data.awareness.length > 0;
+        const awarenessSupplied = data.success !== false && !data.error &&
+            /\.(create|update|delete)$/.test(data.execute || '') &&
+            Array.isArray(data.awareness) && data.awareness.length > 0;
         const explicitClient = clientTarget !== undefined;
         const scoped = awarenessSupplied || explicitClient;
         const hasSelectors = scoped || ['cluster', 'server', 'worker'].some(key => data[key] !== undefined);
@@ -1698,7 +1700,8 @@ export class SocketServer {
         }
         const destinationIds = [...new Set(destinations.filter(destination => destination.local)
             .flatMap(destination => destination.clientIds || [destination.clientId]).filter(Boolean))];
-        const localAwarenessRouting = Array.isArray(data.awareness) && data.awareness.length &&
+        const localAwarenessRouting = data.success !== false && !data.error &&
+            Array.isArray(data.awareness) && data.awareness.length &&
             /\.(create|update|delete)$/.test(data.execute);
         if (localAwarenessRouting) {
             const localWorker = String(this.workerId ?? 0);
