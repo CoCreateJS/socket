@@ -766,31 +766,29 @@ export class SocketServer {
         if (!hasSelectors || !data.organizationId || !this.server.db?.execute) return [];
 
         const scope = { organizationId: data.organizationId, host: data.host || this.server.host };
-        let awarenessRoutes;
+        const localWorkerKey = Buffer.from(JSON.stringify([this.serverId, this.workerId ?? null])).toString('base64url');
+        const query = {
+            active: true,
+            $or: [
+                { type: 'server' },
+                { [`workers.worker-${localWorkerKey}.serverId`]: this.serverId }
+            ]
+        };
         if (awarenessSupplied) {
-            awarenessRoutes = new Set();
-            const query = { resourceId: { $in: [...new Set(data.awareness)] } };
-            for (const array of ['root', 'leaf']) {
-                const result = await this.server.db.execute({
-                    execute: 'db.object.read',
-                    organizationId: data.organizationId,
-                    storage: 'system',
-                    database: 'awareness',
-                    array,
-                    filter: { query, limit: 0 }
-                }, { send: false });
-                if (!result || result.success === false || errorsInResult(result)) return [];
-                for (const entry of rowsFrom(result)) {
-                    if (!entry?.serverId) continue;
-                    const workers = Array.isArray(entry.workers) ? entry.workers : [];
-                    if (!workers.length) awarenessRoutes.add(`${entry.serverId}:*`);
-                    for (const worker of workers) awarenessRoutes.add(`${entry.serverId}:${worker}`);
-                }
-            }
-        }
-
-        const query = { active: true };
-        if (clientTarget !== undefined && clientTarget !== '' && !(Array.isArray(clientTarget) && !clientTarget.length)) {
+            const result = await this.server.db.execute({
+                execute: 'db.object.read',
+                organizationId: data.organizationId,
+                storage: 'system',
+                database: 'awareness',
+                array: 'clients',
+                filter: { query: { resourceId: { $in: data.awareness } }, limit: 0 }
+            }, { send: false });
+            if (!result || result.success === false || errorsInResult(result)) return [];
+            const clientIds = [...new Set(rowsFrom(result).map(entry => entry.clientId).filter(Boolean))]
+                .filter(clientId => matchesTarget(clientTarget, clientId));
+            if (!clientIds.length) return [];
+            query.clientId = { $in: clientIds };
+        } else if (clientTarget !== undefined && clientTarget !== '' && !(Array.isArray(clientTarget) && !clientTarget.length)) {
             query.clientId = { $in: targetValues(clientTarget) };
         }
         const result = await this.server.db.execute({ execute: 'db.object.read', array: 'clients', ...scope,
@@ -809,7 +807,8 @@ export class SocketServer {
             const ids = workerIds(record);
             if (!ids.length && record.workerId != null) ids.push(String(record.workerId));
             for (const workerId of ids) {
-                if (awarenessRoutes && !awarenessRoutes.has(`${serverId}:${workerId}`) && !awarenessRoutes.has(`${serverId}:*`)) continue;
+                if (record.type !== 'server' &&
+                    (String(serverId) !== String(this.serverId) || String(workerId) !== String(this.workerId ?? 0))) continue;
                 if (data.server !== undefined && !matchesTarget(data.server, serverId)) continue;
                 if (data.worker !== undefined && !matchesTarget(data.worker, workerId)) continue;
                 if (data.cluster !== undefined && !matchesTarget(data.cluster, clusterId)) continue;
