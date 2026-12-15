@@ -123,6 +123,8 @@ export class SocketServer {
             configQueue: new Map()
         });
         Object.defineProperty(this.client, 'serverRuntime', { value: server });
+        this.client.has = (clientId, organizationId) =>
+            this.socketViews.organizations.get(organizationId)?.clients.has(clientId) ?? false;
         this.client.socketConfig = this.config;
         this.client.clientId = createUUID();
         this.client.clientInfo = {
@@ -1572,202 +1574,61 @@ export class SocketServer {
         return response;
     }
 
-    async send(data, options = { operators: false }) {
-        data = { ...data };
-        delete data.broadcast;
-        this.registerAwareness(data);
+    async send(clientId, data, options = { operators: false }) {
+        const client = this.socketViews.organizations.get(data.organizationId)?.clients.get(clientId);
+        if (!client) return options.returnRecipients ? [] : undefined;
 
-        if (data.execute === 'socket.session.invalidate') {
-            this.invalidateClientSession(data);
-            return;
-        }
-
-        if (data.execute === 'organization.balance') {
-            this.setOrganizationBalance(data, { propagate: false });
-            return;
-        }
-
-        if (data.execute === 'organization.evicted') {
-            if (
-                typeof data.organizationBalance === 'boolean' ||
-                Number.isFinite(Number(data.balance))
-            ) {
-                this.setOrganizationBalance(data, { propagate: false });
-            } else {
-                this.destroyOrganizations(data.organizationId, {
-                    reason: data.reason || 'evicted',
-                    propagate: false
-                });
-            }
-            return;
-        }
-
-        for (const property of [
-            "broadcastClient",
-            "broadcastSender"
-        ]) {
-            if (data[property] === "false") data[property] = false;
-        }
-
-        const sent = [];
-
-        // --- POST-EXECUTION METADATA LOGGING ---
-        if (
-            !data.error && // Only log successful operations
-            data.success !== false &&
-            data.log !== false &&
-            data.log !== "false" &&
-            data.array !== "activities" &&
-            !data.execute.endsWith(".read") &&
-            data.execute !== "updateUserStatus" &&
-            data.execute !== "userStatus" &&
-            data.execute !== "crdt" &&
-            data.execute !== "cursor"
-        ) {
-            let logPayload = {
-                execute: data.execute,
-                organizationId: data.organizationId,
-                userId: data.userId,
-                timestamp: new Date().toISOString()
-            };
-
-            if (data.array) logPayload.array = data.array;
-
-            if (data.object) {
-                if (Array.isArray(data.object)) {
-                    const skeletonArray = [];
-                    for (const item of data.object) {
-                        if (item && item.uuid) skeletonArray.push({ uuid: item.uuid });
-                    }
-                    if (skeletonArray.length > 0) logPayload.object = skeletonArray;
-                } else if (data.object.uuid) {
-                    logPayload.object = { uuid: data.object.uuid };
-                }
-            }
-
-            void this.server.db?.execute({
-                execute: "db.object.create",
-                host: data.host,
-                array: "activities",
-                log: false,
-                object: logPayload,
-                organizationId: data.organizationId
-            });
-        }
-
-        let destinations = [];
-        try {
-            destinations = await this.resolveDestinations(data);
-        } catch (error) {
-            console.error('[@cocreate/socket] Destination lookup failed:', error.message);
-        }
-        const localClientIds = [...new Set(destinations.filter(destination => destination.local)
-            .flatMap(destination => destination.clientIds || [destination.clientId]).filter(Boolean))];
-        const localData = { ...data, awareness: undefined,
-            ...(destinations.length || localClientIds.length ? { client: localClientIds } : {}) };
-        const clients = this.getClients(localData);
-        const responseOrigin = data.response === true && data.uuid
-            ? this.sockets.get(data.socketId)
-            : undefined;
-        let cleanData = { ...data };
+        const cleanData = { ...data };
+        delete cleanData.broadcast;
         delete cleanData.apiKey;
         delete cleanData.authenticated;
+        for (const property of ["broadcastClient", "broadcastSender"]) {
+            if (cleanData[property] === "false") cleanData[property] = false;
+        }
         if (cleanData.filter?.query) {
             cleanData.filter = { ...cleanData.filter, query: { ...cleanData.filter.query } };
+            for (const key of ['uuid', '_id']) {
+                if (cleanData.filter.query[key]?.$eq === '$userId') delete cleanData.filter.query[key];
+            }
         }
         if (hasAwarenessRouting(data)) cleanData.broadcastClient = true;
 
-        for (const key of ['uuid', '_id']) {
-            if (cleanData.filter?.query?.[key]?.$eq === '$userId') delete cleanData.filter.query[key];
-        }
-
-        for (const [clientId, sockets] of clients) {
-            const sessionSocket = sockets[0];
-            if (!sessionSocket) continue;
-
-            let finalDataObj = cleanData;
-
-            // A correlated response returns the result of a request that has
-            // already passed authorization. Re-checking it without the
-            // request's API key drops replies to writes that the key allowed.
-            const responseToOrigin = responseOrigin === sessionSocket &&
-                responseOrigin.organizationId === data.organizationId &&
-                responseOrigin.clientId === clientId;
-            if (this.authorize && !responseToOrigin) {
-                const authData = {
+        const origin = data.response === true && data.uuid ? client.get(data.socketId) : undefined;
+        const sockets = origin
+            ? [origin, ...[...client.values()].filter(socket => socket !== origin)]
+            : client.values();
+        const sent = [];
+        for (const socket of sockets) {
+            if (socket.id === options.excludeSocketId ||
+                options.peerDelivery && socket.clientInfo?.type === 'server') continue;
+            let payload = cleanData;
+            if (this.authorize && socket !== origin) {
+                payload = {
                     ...cleanData,
-                    userId: sessionSocket.userId,
+                    userId: socket.userId,
                     ...(cleanData.filter ? { filter: structuredClone(cleanData.filter) } : {})
                 };
-                delete authData.authorize;
-                if (!sessionSocket.userId) delete authData.userId;
-                let authorized;
+                delete payload.authorize;
+                if (!socket.userId) delete payload.userId;
                 try {
-                    authorized = await this.authorize.request(authData);
+                    if (await this.authorize.request(payload) !== true) continue;
                 } catch {
                     continue;
                 }
-                if (authorized !== true) continue;
-                finalDataObj = { ...authData };
             }
-            delete finalDataObj.apiKey;
-            delete finalDataObj.authenticated;
-
-            const client = this.socketViews.organizations.get(data.organizationId)?.clients.get(clientId);
-            const delivery = await client?.send(finalDataObj, options, sockets);
-            if (delivery) {
-                sent.push(clientId);
-                this.server.usage.send({
-                    organizationId: delivery.socket.organizationId,
-                    type: "egress",
-                    payload: finalDataObj,
-                    bytes: delivery.bytes
-                });
-            }
+            delete payload.apiKey;
+            delete payload.authenticated;
+            const delivery = await client.send(payload, options, [socket]);
+            if (!delivery) continue;
+            sent.push(clientId);
+            this.server.usage.send({
+                organizationId: delivery.socket.organizationId,
+                type: "egress",
+                payload,
+                bytes: delivery.bytes
+            });
+            break;
         }
-
-        const remoteDestinations = options.peerDelivery
-            ? []
-            : destinations.filter(destination => !destination.local);
-        const socketClientDestinations = [];
-        const organization = this.organizations.get(data.organizationId);
-        const visited = Array.isArray(cleanData._socketRoute) ? cleanData._socketRoute : [];
-        for (const destination of remoteDestinations) {
-            const peerSocket = [...(organization?.clients?.values() || [])]
-                .flatMap(sockets => [...sockets.values()])
-                .find(socket => socket.id !== options.excludeSocketId &&
-                    socket.readyState === WebSocket.OPEN && socket.clientInfo?.type === 'server' &&
-                    String(socket.clientInfo.serverId) === String(destination.serverId) &&
-                    String(socket.clientInfo.workerId ?? 0) === String(destination.workerId));
-            if (!peerSocket) {
-                socketClientDestinations.push(destination);
-                continue;
-            }
-            const payload = {
-                ...cleanData,
-                ...(destination.scope || {}),
-                _socketRoute: [...new Set([...visited,
-                    `${this.server.clusterId ?? this.server.cluster_id ?? ''}:${this.serverId}:${this.workerId ?? 0}`,
-                    `${destination.clusterId ?? ''}:${destination.serverId}:${destination.workerId}`])]
-            };
-            const bytes = await this._safeSend(peerSocket, payload, options);
-            if (bytes) {
-                sent.push(...(destination.clientIds || [destination.clientId]).filter(Boolean));
-                this.server.usage.send({ organizationId: peerSocket.organizationId,
-                    type: 'egress', payload, bytes });
-            } else socketClientDestinations.push(destination);
-        }
-        if (socketClientDestinations.length && this.client && !options.peerDelivery) {
-            const outbound = this.deliverRemote(cleanData, socketClientDestinations, options);
-            if (options.returnRecipients || options.awaitOutbound || data.response === true) {
-                const remoteRecipients = await outbound;
-                sent.push(...remoteRecipients);
-            } else {
-                void outbound.catch(error => console.error('[@cocreate/socket] Remote Socket Client delivery failed:', error.message));
-                sent.push(...socketClientDestinations.flatMap(destination => destination.clientIds || [destination.clientId]).filter(Boolean));
-            }
-        }
-
         this.server.emit("notification", { sent });
         return options.returnRecipients ? sent : undefined;
     }
