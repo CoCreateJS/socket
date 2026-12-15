@@ -72,6 +72,9 @@ const targetValues = value => value === undefined ? [] : Array.isArray(value) ? 
 const matchesTarget = (target, value) => target === undefined || target === '' ||
     Array.isArray(target) && target.length === 0 || value != null &&
     targetValues(target).some(candidate => String(candidate) === String(value));
+const hasAwarenessRouting = data => data.success !== false && !data.error &&
+    /\.(create|update|delete)$/.test(data.execute || '') &&
+    Array.isArray(data.awareness) && data.awareness.length > 0;
 const rowsFrom = result => [result?.object, result?.data, result].find(Array.isArray) || [];
 const errorsInResult = result => Array.isArray(result?.error) ? result.error.length : result?.error;
 
@@ -756,9 +759,7 @@ export class SocketServer {
         data = selectors;
         const origin = this.sockets.get(data.socketId);
         const clientTarget = data.client;
-        const awarenessSupplied = data.success !== false && !data.error &&
-            /\.(create|update|delete)$/.test(data.execute || '') &&
-            Array.isArray(data.awareness) && data.awareness.length > 0;
+        const awarenessSupplied = hasAwarenessRouting(data);
         const explicitClient = clientTarget !== undefined;
         const scoped = awarenessSupplied || explicitClient;
         const hasSelectors = scoped || ['cluster', 'server', 'worker'].some(key => data[key] !== undefined);
@@ -1442,13 +1443,12 @@ export class SocketServer {
 
             if (isServerPeer) {
                 const hasRouteSelector = ['cluster', 'server', 'worker', 'client'].some(key => data[key] !== undefined) ||
-                    Array.isArray(data.awareness) && data.awareness.length > 0;
+                    hasAwarenessRouting(data);
                 const isTargetedHere = matchesTarget(data.cluster,
                     this.server.clusterId ?? this.server.cluster_id) &&
                     matchesTarget(data.server, this.serverId) &&
                     matchesTarget(data.worker, this.workerId ?? 0);
-                const sendsToClients = data.client !== undefined ||
-                    Array.isArray(data.awareness) && data.awareness.length > 0;
+                const sendsToClients = data.client !== undefined || hasAwarenessRouting(data);
                 const hasFanoutSelectors = ['cluster', 'server', 'worker', 'client'].some(key =>
                     Array.isArray(data[key]) && (data[key].length === 0 || data[key].length > 1));
                 if (hasRouteSelector && (sendsToClients || !isTargetedHere || hasFanoutSelectors)) {
@@ -1700,10 +1700,7 @@ export class SocketServer {
         }
         const destinationIds = [...new Set(destinations.filter(destination => destination.local)
             .flatMap(destination => destination.clientIds || [destination.clientId]).filter(Boolean))];
-        const localAwarenessRouting = data.success !== false && !data.error &&
-            Array.isArray(data.awareness) && data.awareness.length &&
-            /\.(create|update|delete)$/.test(data.execute);
-        if (localAwarenessRouting) {
+        if (hasAwarenessRouting(data)) {
             const localWorker = String(this.workerId ?? 0);
             const localCluster = this.server.clusterId ?? this.server.cluster_id;
             for (const clientId of getAwareness(this.awareness, data.organizationId, data.awareness)) {
@@ -1727,7 +1724,7 @@ export class SocketServer {
         if (cleanData.filter?.query) {
             cleanData.filter = { ...cleanData.filter, query: { ...cleanData.filter.query } };
         }
-        if (Array.isArray(data.awareness)) cleanData.broadcastClient = true;
+        if (hasAwarenessRouting(data)) cleanData.broadcastClient = true;
 
         for (const key of ['uuid', '_id']) {
             if (cleanData.filter?.query?.[key]?.$eq === '$userId') delete cleanData.filter.query[key];
