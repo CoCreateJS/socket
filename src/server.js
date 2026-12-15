@@ -838,7 +838,7 @@ export class SocketServer {
             ? select(records, 'clusterId', '', false, currentCluster)
             : records;
 
-        const out = new Map();
+        const out = [];
         const byCluster = new Map();
         for (const item of candidates) {
             const key = String(item.clusterId ?? '');
@@ -890,17 +890,12 @@ export class SocketServer {
                         if (clientTarget !== undefined) scopeSelectors.client = clientTarget;
                         if (awarenessSupplied) scopeSelectors.awareness = data.awareness;
                     }
-                    const endpointKey = localWorker ? `local:${representative.clientId}` :
-                        `${representative.clusterId}:${representative.serverId}:${representative.workerId}`;
-                    const previous = out.get(endpointKey);
-                    const item = { ...representative, local: localWorker, scope: scopeSelectors,
-                        clientIds: workerItems.map(value => value.clientId).filter(Boolean) };
-                    if (!previous) out.set(endpointKey, item);
-                    else previous.clientIds = [...new Set([...previous.clientIds, ...item.clientIds])];
+                    out.push({ ...representative, local: localWorker, scope: scopeSelectors,
+                        clientIds: [...new Set(workerItems.map(value => value.clientId).filter(Boolean))] });
                 }
             }
         }
-        return [...out.values()];
+        return out;
     }
 
     async deliverRemote(data, destinations, options) {
