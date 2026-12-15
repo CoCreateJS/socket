@@ -862,10 +862,9 @@ export class SocketServer {
                 const remoteServer = String(serverItems[0]?.serverId) !== String(this.serverId);
                 const selectedWorkers = externalCluster || remoteServer
                     ? select(serverItems, 'workerId', '', false)
-                    : !scoped
-                        ? select(serverItems, 'workerId', data.worker, true,
-                            this.serverId === serverItems[0]?.serverId ? this.workerId ?? 0 : undefined)
-                        : data.worker !== undefined ? select(serverItems, 'workerId', data.worker, false) : serverItems;
+                    : data.worker === '' || (data.worker === undefined && !scoped)
+                        ? select(serverItems, 'workerId', '', false, this.workerId ?? 0)
+                        : serverItems;
                 const workerGroups = new Map();
                 for (const item of selectedWorkers) {
                     const key = String(item.workerId);
