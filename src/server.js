@@ -849,8 +849,8 @@ export class SocketServer {
             const externalCluster = String(clusterItems[0]?.clusterId ?? '') !== String(currentCluster ?? '');
             let selected = clusterItems;
             if (externalCluster) selected = select(selected, 'serverId', '', false);
-            else if (!scoped) selected = select(selected, 'serverId', data.server, true, this.serverId);
-            else if (data.server !== undefined) selected = select(selected, 'serverId', data.server, false, this.serverId);
+            else if (data.server === '' || (data.server === undefined && !scoped))
+                selected = select(selected, 'serverId', '', false, this.serverId);
 
             const serverGroups = new Map();
             for (const item of selected) {
