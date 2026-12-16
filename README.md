@@ -74,7 +74,7 @@ Operator execution, authorization, workflows, CRUD and selective reconstruction 
 
 On Node.js, Core's `sendEnvelope()` and `receiveEnvelope()` coordinate CoSON encoding, segmentation, WebSocket messages, reassembly and buffer release as one connection flow. Browser clients keep native WebSocket while using the same Socket segmentation transport.
 
-Set `socket.chunkSize` through CoCreate's existing configuration system in KiB. It defaults to `64` and accepts integer values from `16` through `1024`.
+Set `socket.frameSize` through CoCreate's existing configuration system in KiB. It defaults to `64` and accepts integer values from `16` through `1024`.
 
 ## Client routing controls
 

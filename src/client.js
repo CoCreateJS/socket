@@ -541,7 +541,7 @@ const CoCreateSocketClient = {
         delete payload.broadcast;
         delete payload.broadcastClient;
         delete payload.broadcastSender;
-        await sendEnvelope(socket, payload, { operators: true }, getSocketFrameSize(config.get("socket.chunkSize")));
+        await sendEnvelope(socket, payload, { operators: true }, getSocketFrameSize(config.get("socket.frameSize")));
     },
 
     emit(event, data) {
@@ -707,7 +707,7 @@ const CoCreateSocketClient = {
                     outgoing = { ...data, apiKey: runtime.apiKey };
                 }
             }
-            await sendEnvelope(socket, outgoing, { operators: true, deadline }, getSocketFrameSize(config.get('socket.chunkSize')));
+            await sendEnvelope(socket, outgoing, { operators: true, deadline }, getSocketFrameSize(config.get('socket.frameSize')));
             data.status = "sent";
             sent = true;
         }

@@ -1081,7 +1081,7 @@ export class SocketServer {
                         const payload = { ...response, socketId: socket.id, clientId: socket.clientId, organizationId };
                         delete payload.apiKey;
                         delete payload.authenticated;
-                        const frameSize = getSocketFrameSize(this.server.config.get('socket.chunkSize'));
+                        const frameSize = getSocketFrameSize(this.server.config.get('socket.frameSize'));
                         if (typeof socket.sendEnvelope === 'function') await socket.sendEnvelope(payload, { operators: false, frameSize });
                         else await sendSocketSegments(socket, encodeSegments(payload, { operators: false }), { frameSize });
                     }
@@ -1122,7 +1122,7 @@ export class SocketServer {
                         const payload = { ...response };
                         delete payload.apiKey;
                         delete payload.authenticated;
-                        const frameSize = getSocketFrameSize(this.server.config.get('socket.chunkSize'));
+                        const frameSize = getSocketFrameSize(this.server.config.get('socket.frameSize'));
                         return typeof socket.sendEnvelope === 'function'
                             ? socket.sendEnvelope(payload, { operators: false, frameSize })
                             : sendSocketSegments(socket, encodeSegments(payload, { operators: false }), { frameSize });
@@ -1197,7 +1197,7 @@ export class SocketServer {
     }
 
     async send(sockets, data) {
-        const frameSize = getSocketFrameSize(this.server.config.get('socket.chunkSize'));
+        const frameSize = getSocketFrameSize(this.server.config.get('socket.frameSize'));
         const encodingOptions = { operators: false };
         const payload = { ...data };
         delete payload.broadcast;

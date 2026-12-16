@@ -38,10 +38,10 @@ test('socket payloads send a readable JSON message when they have no binary sect
 
 test('socket chunk size uses the shared config in KiB and rejects invalid values', t => {
     let value = '128';
-    t.mock.method(Config, 'get', key => key === 'socket.chunkSize' ? value : null);
-    assert.equal(getSocketFrameSize(Config.get('socket.chunkSize')), 128 * 1024);
+    t.mock.method(Config, 'get', key => key === 'socket.frameSize' ? value : null);
+    assert.equal(getSocketFrameSize(Config.get('socket.frameSize')), 128 * 1024);
     value = 15;
-    assert.throws(() => getSocketFrameSize(Config.get('socket.chunkSize')), /socket.chunkSize/);
+    assert.throws(() => getSocketFrameSize(Config.get('socket.frameSize')), /socket.frameSize/);
 });
 
 test('socket chunk frames reassemble multiple interleaved transfers', () => {
