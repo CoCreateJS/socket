@@ -145,5 +145,4 @@ export default class Sockets extends Collection {
             if (this.get(id) === socket) this.manager.delete(socket);
         }
     }
-    send(sockets, data, options) { return this.manager.send(sockets, data, options); }
 }
