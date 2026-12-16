@@ -996,7 +996,6 @@ export class SocketServer {
             const organizationId = socket.organizationId;
             const isServerPeer = socket.clientInfo?.type === 'server';
             delete data.authenticated;
-            const peerData = { ...data };
 
 
             // Connection identity and scope are authoritative; never accept per-message overrides.
@@ -1050,24 +1049,6 @@ export class SocketServer {
 
             const authorizeService = this.authorize;
             if (authorizeService) {
-                if (!this.sockets.has(socket.id)) {
-                    if (
-                        organization &&
-                        organization.organizationBalance == false
-                    ) {
-                        data.organizationBalance = false;
-                        data.error = organization.error;
-                        return socket.send(encode({
-                    execute: data.execute,
-                    uuid: data.uuid,
-                    error: data.error,
-                    ...(data.organizationBalance === false ? { organizationBalance: false } : {}),
-                    response: true,
-                    success: false
-                }, { operators: false, index: false }));
-                    }
-                }
-
                 if (!data.apiKey && socket.apiKey) data.apiKey = socket.apiKey;
                 const authorized = await authorizeService.request(data);
                 if (!authorized) {
@@ -1083,33 +1064,6 @@ export class SocketServer {
                 }
             } // End of Authorization Block
 
-            // A worker response arriving over Socket Client is already an
-            // application result. Deliver it to this worker's local sockets,
-            // then acknowledge the outbound Socket Client request so its
-            // existing UUID lifecycle can complete without forwarding again.
-            if (isServerPeer && peerData.response === true) {
-                peerData.organizationId = organizationId;
-                delete peerData.socketId;
-                const pending = peerData.uuid && this.pendingRequests.get(peerData.uuid);
-                if (pending) {
-                    await receiveMessage({
-                        ...peerData,
-                        socketId: pending.request?.socketId,
-                        clientId: pending.request?.clientId
-                    }, {
-                        pendingRequests: this.pendingRequests,
-                        emit: (event, payload) => this.emit(event, payload)
-                    });
-                }
-                return socket.send(encode({
-                    execute: peerData.execute,
-                    uuid: peerData.uuid,
-                    response: true,
-                    success: true
-                }, { operators: false, index: false }));
-            }
-
-            Object.defineProperty(data, Symbol.for("cocreate.socket.routed"), { value: true });
             const peerRequestKey = isServerPeer && data.response !== true && data.uuid
                 ? `${socket.clientInfo?.serverId || socket.clientId}:${data.uuid}`
                 : null;
@@ -1123,10 +1077,14 @@ export class SocketServer {
                 const existing = this.peerRequests.get(peerRequestKey);
                 if (existing) {
                     const response = await existing.promise;
-                    if (response) await this.send([socket], {
-                        ...response, socketId: socket.id,
-                        clientId: socket.clientId, organizationId
-                    }, { authorize: false });
+                    if (response) {
+                        const payload = { ...response, socketId: socket.id, clientId: socket.clientId, organizationId };
+                        delete payload.apiKey;
+                        delete payload.authenticated;
+                        const frameSize = getSocketFrameSize(this.server.config.get('socket.chunkSize'));
+                        if (typeof socket.sendEnvelope === 'function') await socket.sendEnvelope(payload, { operators: false, frameSize });
+                        else await sendSocketSegments(socket, encodeSegments(payload, { operators: false }), { frameSize });
+                    }
                     return;
                 }
                 const retryTimeout = Number(this.config?.retry?.timeout) > 0
@@ -1152,28 +1110,22 @@ export class SocketServer {
                     pendingRequests: this.pendingRequests,
                     emit: (event, payload) => this.emit(event, payload),
                     execute: async (moduleName, payload) => {
-                        if (payload.execute === "crdt" || payload.execute === "cursor") {
-                            await this.server.send(payload);
-                            return undefined;
-                        }
                         const module = this.server[moduleName];
-                        if (typeof module?.execute === "function") {
-                            // Agent's second argument is a callback, while DB,
-                            // Workflow and Notification use the send option object.
-                            if (moduleName === "agent") return module.execute(payload);
-                            return module.execute(payload, { send: false, socket });
-                        }
+                        if (typeof module?.execute === "function")
+                            return module.execute(payload);
                         if (typeof module?.send === "function")
                             return module.send(payload);
-                        if (typeof module === "function")
-                            return module(payload, { socket });
-                        if (payload.uuid)
-                            throw new Error("No server module can execute " + payload.execute + ".");
                         return undefined;
                     },
                     respond: response => {
                         if (peerRequest) peerRequest.response = response;
-                        return this.send([socket], response, { authorize: false });
+                        const payload = { ...response };
+                        delete payload.apiKey;
+                        delete payload.authenticated;
+                        const frameSize = getSocketFrameSize(this.server.config.get('socket.chunkSize'));
+                        return typeof socket.sendEnvelope === 'function'
+                            ? socket.sendEnvelope(payload, { operators: false, frameSize })
+                            : sendSocketSegments(socket, encodeSegments(payload, { operators: false }), { frameSize });
                     }
                 });
             } finally {
@@ -1188,7 +1140,7 @@ export class SocketServer {
         }
     }
 
-    async request(sockets, data, { timeoutMs = 0, ...sendOptions } = {}) {
+    async request(sockets, data, { timeoutMs = 0 } = {}) {
         const payload = { ...data, uuid: data?.uuid || uuid() };
         const { uuid: requestId } = payload;
         if (this.pendingRequests.has(requestId))
@@ -1231,7 +1183,7 @@ export class SocketServer {
 
         const sent = Symbol("socket-request-sent");
         const transmission = Promise.resolve()
-            .then(() => this.send(sockets, payload, sendOptions))
+            .then(() => this.send(sockets, payload))
             .then(delivery => {
                 if (!delivery)
                     throw new Error("No Socket recipients for request " + requestId + ".");
@@ -1246,15 +1198,14 @@ export class SocketServer {
         return response;
     }
 
-    async send(sockets, data, options = {}) {
-        const { authorize = true, ...transportOptions } = options;
+    async send(sockets, data) {
         const frameSize = getSocketFrameSize(this.server.config.get('socket.chunkSize'));
-        const encodingOptions = { operators: false, ...transportOptions };
+        const encodingOptions = { operators: false };
         const payload = { ...data };
         delete payload.broadcast;
+        if (await this.authorize?.request(payload) !== true) return false;
         delete payload.apiKey;
         delete payload.authenticated;
-        if (authorize && await this.authorize?.request(payload) !== true) return false;
         for (const socket of sockets) {
             if (socket.readyState !== 1) continue;
             let bytes;
@@ -1267,7 +1218,7 @@ export class SocketServer {
                 continue;
             }
             if (!bytes) continue;
-            if (authorize) this.server.emit("notification", { sent: [socket.clientId] });
+            this.server.emit("notification", { sent: [socket.clientId] });
             this.server.usage.send({ organizationId: socket.organizationId, type: "egress", payload, bytes });
             return { socket, bytes };
         }
