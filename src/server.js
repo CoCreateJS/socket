@@ -280,9 +280,10 @@ export class SocketServer {
         const organization = this.organizations.get(organizationId);
         const host = organization?.host || this.server.host || '';
         const socket = {
-            clientId: this.client.clientId,
+            clientId: this.server.id,
             organizationId,
             host,
+            workerPresence: true,
             clientInfo: this.client.clientInfo,
             socketUrl: `https://${host}:${workerHttpsPort}/${organizationId}`
         };
@@ -564,25 +565,20 @@ export class SocketServer {
         const db = this.server.db;
         if (!db?.execute || !clientId || !organizationId || !this.serverId) return;
 
-        // Worker IDs are local to a server. Use a path-safe key for the pair.
-        const worker = Buffer.from(JSON.stringify([this.serverId, this.workerId ?? null])).toString("base64url");
-        const workerPath = `workers.worker-${worker}`;
-        const workerId = socket.workerId ?? socket.clientInfo?.workerId ?? this.workerId ?? null;
-        const connected = { serverId: this.serverId, workerId, connectedAt: Date.now() };
+        // Server presence is registered by the worker itself, not by inbound peer sockets.
+        if (socket.clientInfo?.type === 'server' && !socket.workerPresence) return;
+        const workerId = Number(this.workerId ?? 0);
         const scope = { array: "clients", organizationId, host };
         const object = { uuid: clientId, active };
         if (active) {
-            Object.assign(object, { clientId, serverId: this.serverId });
+            Object.assign(object, {
+                clientId,
+                type: socket.workerPresence ? 'server' : 'client',
+                serverId: this.serverId
+            });
             if (this.server.clusterId != null && this.server.clusterId !== '')
                 object.clusterId = this.server.clusterId;
-            if (socket.clientInfo?.type === 'server') {
-                Object.assign(object, {
-                    type: 'server',
-                    workerId,
-                    workerHttpsPort: socket.clientInfo.workerHttpsPort ?? this.server.workerHttpsPort,
-                    host
-                });
-            }
+            if (socket.workerPresence) object.host = host;
             if (socket.userId) object.userId = socket.userId;
 
             // Handshake metadata is supplied by the client. Persist known fields only.
@@ -626,33 +622,26 @@ export class SocketServer {
         const previous = this.clientWrites.get(key) ?? Promise.resolve();
         const write = previous.then(async () => {
             if (active) {
-                const fields = firstSocket ? { ...object, [workerPath]: connected } : object;
-                const updated = await update(fields);
-                if (updated?.object?.length) return;
-                try {
-                    await execute({
-                        execute: "db.object.create",
-                        object: { ...object, workers: { [`worker-${worker}`]: connected } }
-                    });
-                } catch (error) {
-                    // Another worker can create the same persistent client first.
-                    if (!/duplicate identity|UUID already exists/i.test(error.message)) throw error;
-                    const retried = await update({ ...object, [workerPath]: connected });
-                    if (!retried?.object?.length) throw error;
-                }
+                const fields = { ...object, $addToSet: { workers: workerId } };
+                await execute({
+                    execute: "db.object.update",
+                    upsert: true,
+                    object: fields
+                });
                 return;
             }
 
-            await update({ $unset: { [workerPath]: true } });
-            const empty = { $or: [{ workers: { $eq: {} } }, { workers: { $exists: false } }] };
-            const remaining = { $nor: empty.$or };
+            await update({ $pull: { workers: workerId } }, { serverId: this.serverId });
+            const empty = { workers: { $size: 0 }, serverId: this.serverId };
+            const remaining = { workers: { $type: 'array', $not: { $size: 0 } }, serverId: this.serverId };
             // A reconnect can overlap the filtered update. Read back and repair
             // the flag if presence changed between selection and mutation.
             for (; ;) {
                 const result = await execute({ execute: "db.object.read", object: { uuid: clientId } });
                 const client = result?.object?.[0];
                 if (!client) return;
-                const hasWorkers = Object.keys(client.workers ?? {}).length > 0;
+                if (client.serverId !== this.serverId) return;
+                const hasWorkers = client.workers.length > 0;
                 if (client.active === hasWorkers) return;
                 await update({ active: hasWorkers }, hasWorkers ? remaining : empty);
             }
