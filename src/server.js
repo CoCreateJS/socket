@@ -22,7 +22,7 @@
 
 import { WebSocket, WebSocketServer } from './core/index.js';
 import { URL } from 'node:url';
-import { uuid as createUUID } from '@cocreate/utils';
+import { uuid } from '@cocreate/utils';
 import { addAwareness, clearAwareness, removeAwareness } from '@cocreate/utils/awareness';
 import { decode, decodeSegments } from '@cocreate/coson';
 import { safeSend, receiveSocketSegment, releaseSocketSegments, clearSocketSegments } from './core/transport.js';
@@ -124,7 +124,7 @@ export class SocketServer {
         this.client.has = (clientId, organizationId) =>
             this.socketViews.organizations.get(organizationId)?.clients.has(clientId) ?? false;
         this.client.socketConfig = this.config;
-        this.client.clientId = createUUID();
+        this.client.clientId = uuid();
         this.client.clientInfo = {
             ...SocketClient.clientInfo,
             type: 'server',
@@ -374,8 +374,8 @@ export class SocketServer {
                 options.token = cookies.token || options.token;
 
                 socket.organizationId = organizationId;
-                socket.id = options.socketId;
-                socket.clientId = options.clientId || socket.id;
+                socket.id = options.socketId || uuid();
+                socket.clientId = options.clientId || uuid();
                 socket.clientInfo = options.clientInfo;
                 socket.pathname = request.url;
                 socket.origin = request.headers.origin;
@@ -476,6 +476,8 @@ export class SocketServer {
 
         this._safeSend(socket, {
             execute: "connect", connectedKey: socket.pathname,
+            socketId: socket.id,
+            clientId: socket.clientId,
             ...(socket.apiKey ? { apiKey: socket.apiKey } : {})
         });
     }
@@ -1271,10 +1273,10 @@ export class SocketServer {
     }
 
     async request(data, { timeoutMs = 0, ...sendOptions } = {}) {
-        const payload = { ...data, uuid: data?.uuid || createUUID() };
-        const { uuid } = payload;
-        if (this.pendingRequests.has(uuid))
-            throw new Error(`A Socket request with UUID ${uuid} is already pending.`);
+        const payload = { ...data, uuid: data?.uuid || uuid() };
+        const { uuid: requestId } = payload;
+        if (this.pendingRequests.has(requestId))
+            throw new Error(`A Socket request with UUID ${requestId} is already pending.`);
 
         let timer;
         let cleanup;
@@ -1285,7 +1287,7 @@ export class SocketServer {
             };
             const expectedSocketId = payload.socketId;
             const expectedClientId = payload.clientId;
-            this.pendingRequests.set(uuid, {
+            this.pendingRequests.set(requestId, {
                 listener,
                 request: payload,
                 accept: value =>
@@ -1295,16 +1297,16 @@ export class SocketServer {
                             ? expectedClientId.includes(value.clientId)
                             : value.clientId === expectedClientId))
             });
-            this.once(uuid, listener);
+            this.once(requestId, listener);
             cleanup = () => {
                 clearTimeout(timer);
-                eventsOff(uuid, listener);
-                this.pendingRequests.delete(uuid);
+                eventsOff(requestId, listener);
+                this.pendingRequests.delete(requestId);
             };
             if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
                 timer = setTimeout(() => {
                     cleanup();
-                    reject(new Error(`Socket request ${uuid} timed out after ${timeoutMs} ms.`));
+                    reject(new Error(`Socket request ${requestId} timed out after ${timeoutMs} ms.`));
                 }, timeoutMs);
             }
         });
@@ -1316,7 +1318,7 @@ export class SocketServer {
             .then(() => this.send(payload, { ...sendOptions, returnRecipients: true }))
             .then(recipients => {
                 if (!recipients?.length)
-                    throw new Error("No Socket recipients for request " + uuid + ".");
+                    throw new Error("No Socket recipients for request " + requestId + ".");
                 return sent;
             });
         try {
