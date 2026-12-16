@@ -23,7 +23,7 @@
 import { WebSocket, WebSocketServer } from './core/index.js';
 import { URL } from 'node:url';
 import { uuid } from '@cocreate/utils';
-import { decode, decodeSegments } from '@cocreate/coson';
+import { encode, decode, decodeSegments } from '@cocreate/coson';
 import { safeSend, receiveSocketSegment, releaseSocketSegments, clearSocketSegments } from './core/transport.js';
 import { on as eventsOn, once as eventsOnce, off as eventsOff, emit as eventsEmit } from '@cocreate/events/core';
 import { receiveMessage } from './core/receive.js';
@@ -286,14 +286,14 @@ export class SocketServer {
         const duration = Number.isFinite(configuredDuration) && configuredDuration >= 0
             ? configuredDuration
             : 3000;
-        this.send([socket], {
+        socket.send(encode({
             execute: 'defer',
             duration,
             uuid: data.uuid,
             clientId: data.clientId,
             frameId: data.frameId,
             broadcastSender: false
-        }, { authorize: false });
+        }, { operators: false, index: false }));
     }
 
     upgrade(request, socket, head, protocol) {
@@ -337,10 +337,10 @@ export class SocketServer {
                     errors.serverStorage = organization?.serverStorage;
                     errors.organizationBalance = organizationBalance ?? organization?.organizationBalance;
                     errors.error = organization?.error;
-                    self.send([socket], {
+                    socket.send(encode({
                         execute: "Access Denied",
                         error: errors
-                    }, { authorize: false });
+                    }, { operators: false, index: false }));
                     return socket.close(1008, "Organization balance depleted");
                 }
 
@@ -421,10 +421,10 @@ export class SocketServer {
                     } else self.onWebSocket(socket);
                 }
             } else {
-                self.send([socket], {
+                socket.send(encode({
                     execute: "Access Denied",
                     error: "An organizationId is required"
-                }, { authorize: false });
+                }, { operators: false, index: false }));
             }
         })().catch(error => {
             console.error('[@cocreate/socket] WebSocket connection setup failed:', error);
@@ -465,12 +465,12 @@ export class SocketServer {
             self.delete(socket);
         });
 
-        this.send([socket], {
+        socket.send(encode({
             execute: "connect", connectedKey: socket.pathname,
             socketId: socket.id,
             clientId: socket.clientId,
             ...(socket.apiKey ? { apiKey: socket.apiKey } : {})
-        }, { authorize: false });
+        }, { operators: false, index: false }));
     }
 
     add(socket) {
@@ -808,7 +808,7 @@ export class SocketServer {
             for (const socket of orgSockets) {
                 try {
                     // Send a clean departure frame if open
-                    this.send([socket], { execute: "disconnect", reason: "Shedding / Draining Process" }, { authorize: false });
+                    socket.send(encode({ execute: "disconnect", reason: "Shedding / Draining Process" }, { operators: false, index: false }));
                     socket.bypassDeleteCascade = true; // Mark socket so its 'close' event ignores redundant cascades
                     socket.terminate(); // Force terminate the underlying TCP/TLS connection
                 } catch (err) {
@@ -944,7 +944,7 @@ export class SocketServer {
                     ? socket.receiveEnvelope(message, isBinary, { operators: false })
                     : receiveSocketSegment(socket, message, isBinary);
             } catch {
-                return this.send([socket], { error: "Invalid binary payload" }, { authorize: false });
+                return socket.send(encode({ error: "Invalid binary payload" }, { operators: false, index: false }));
             }
             if (!complete) return;
 
@@ -956,7 +956,7 @@ export class SocketServer {
                         ? decode(complete.legacy, { operators: false })
                         : decodeSegments(complete, { operators: false });
             } catch (err) {
-                return this.send([socket], { error: "Invalid binary payload" }, { authorize: false });
+                return socket.send(encode({ error: "Invalid binary payload" }, { operators: false, index: false }));
             } finally {
                 if (typeof socket.releaseEnvelope === 'function') socket.releaseEnvelope(complete);
                 else releaseSocketSegments(socket, complete);
@@ -978,7 +978,14 @@ export class SocketServer {
                 await this.Message(socket, data);
             } else {
                 data.error = "execute is required";
-                return this.send([socket], data, { authorize: false });
+                return socket.send(encode({
+                    execute: data.execute,
+                    uuid: data.uuid,
+                    error: data.error,
+                    ...(data.organizationBalance === false ? { organizationBalance: false } : {}),
+                    response: true,
+                    success: false
+                }, { operators: false, index: false }));
             }
         } catch (e) {
             console.log(e);
@@ -1017,7 +1024,14 @@ export class SocketServer {
             if (organization && organization.organizationBalance == false) {
                 data.organizationBalance = false;
                 data.error = organization.error;
-                return this.send([socket], data, { authorize: false });
+                return socket.send(encode({
+                    execute: data.execute,
+                    uuid: data.uuid,
+                    error: data.error,
+                    ...(data.organizationBalance === false ? { organizationBalance: false } : {}),
+                    response: true,
+                    success: false
+                }, { operators: false, index: false }));
             }
 
             if (socket.authenticated && socket.expires && Date.now() >= socket.expires) {
@@ -1045,7 +1059,14 @@ export class SocketServer {
                     ) {
                         data.organizationBalance = false;
                         data.error = organization.error;
-                        return this.send([socket], data, { authorize: false });
+                        return socket.send(encode({
+                    execute: data.execute,
+                    uuid: data.uuid,
+                    error: data.error,
+                    ...(data.organizationBalance === false ? { organizationBalance: false } : {}),
+                    response: true,
+                    success: false
+                }, { operators: false, index: false }));
                     }
                 }
 
@@ -1053,7 +1074,14 @@ export class SocketServer {
                 const authorized = await authorizeService.request(data);
                 if (!authorized) {
                     data.error = "authorization failed";
-                    return this.send([socket], data, { authorize: false });
+                    return socket.send(encode({
+                    execute: data.execute,
+                    uuid: data.uuid,
+                    error: data.error,
+                    ...(data.organizationBalance === false ? { organizationBalance: false } : {}),
+                    response: true,
+                    success: false
+                }, { operators: false, index: false }));
                 }
             } // End of Authorization Block
 
@@ -1075,12 +1103,12 @@ export class SocketServer {
                         emit: (event, payload) => this.emit(event, payload)
                     });
                 }
-                return this.send([socket], {
+                return socket.send(encode({
                     execute: peerData.execute,
                     uuid: peerData.uuid,
                     response: true,
                     success: true
-                }, { operators: true, authorize: false });
+                }, { operators: false, index: false }));
             }
 
             Object.defineProperty(data, Symbol.for("cocreate.socket.routed"), { value: true });
@@ -1107,10 +1135,10 @@ export class SocketServer {
                     ? Number(this.config.retry.timeout)
                     : defaultSocketConfig.retry.timeout;
                 if (this.peerRequests.size >= 2048) {
-                    await this.send([socket], {
+                    await socket.send(encode({
                         execute: data.execute, uuid: data.uuid,
                         response: true, success: false, error: ['Peer request capacity reached']
-                    }, { authorize: false });
+                    }, { operators: false, index: false }));
                     return;
                 }
                 let resolvePeerRequest;
