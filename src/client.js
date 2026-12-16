@@ -485,17 +485,20 @@ const CoCreateSocketClient = {
             }
         }
 
+        // Distribution to other browser contexts is independent of local processing.
+        // Ignore unsolicited responses, but allow correlated updates to reach other tabs.
+        if (message.broadcastClient && isBrowser &&
+            (message.response !== true || this.pendingRequests.has(message.uuid))) {
+            await this.broadcastLocalMessage(message).catch(error => {
+                console.error("Failed to broadcast local socket message", error);
+            });
+        }
+
         await receiveMessage(message, {
             pendingRequests: this.pendingRequests,
             emit: (event, payload) => this.emit(event, payload),
             onCorrelated: uuid => {
                 if (this.deferActive) this.resumeDeferred(uuid);
-            },
-            beforeProcess: payload => {
-                if (payload.broadcastClient && isBrowser)
-                    return this.broadcastLocalMessage(payload).catch(error => {
-                        console.error("Failed to broadcast local socket message", error);
-                    });
             },
             shouldProcess: payload => payload.request === true || payload.execute === "connect" ||
                 payload.clientId !== this.clientId ||
@@ -996,6 +999,9 @@ const CoCreateSocketClient = {
     },
 
     sendLocalMessage(data) {
+        if (data?.broadcastSender === false &&
+            data.clientId === this.clientId &&
+            data.frameId === this.frameId) return;
         this.emit(data?.execute, data);
     },
 
