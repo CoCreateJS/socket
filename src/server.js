@@ -651,46 +651,6 @@ export class SocketServer {
         return write;
     }
 
-    getClients(data) {
-        try {
-            const clients = new Map();
-            const organization = this.organizations.get(data.organizationId);
-            const clientsMap = organization?.clients || new Map();
-            const clientIds = targetValues(data.client);
-            const socketById = this.sockets.get(data.socketId);
-            const origin = socketById?.organizationId === data.organizationId
-                ? socketById
-                : undefined;
-            const addClient = (clientId, clientSocketsMap, originatingSocket) => {
-                const sockets = clientSocketsMap
-                    ? [...clientSocketsMap.values()]
-                    : [];
-                if (originatingSocket) {
-                    const index = sockets.indexOf(originatingSocket);
-                    if (index !== -1) sockets.splice(index, 1);
-                    sockets.unshift(originatingSocket);
-                }
-                if (sockets.length) clients.set(clientId, sockets);
-            };
-
-            if (clientIds.length) {
-                for (const clientId of clientIds) addClient(clientId, clientsMap.get(clientId));
-            } else if (origin) addClient(origin.clientId, clientsMap.get(origin.clientId), origin);
-            // The requester receives its response independently of recipient lookup.
-            if (origin) {
-                addClient(
-                    origin.clientId,
-                    clientsMap.get(origin.clientId),
-                    origin
-                );
-            }
-            return clients;
-        } catch (error) {
-            console.error("[SocketServer] Error in get execute:", error);
-            return new Map();
-        }
-    }
-
     invalidateClientSession({ organizationId, clientId, userId, preserveSocketId, clearPreservedSocket = false } = {}) {
         const sockets = this.organizations.get(organizationId)?.clients?.get(clientId);
         for (const socket of [...(sockets?.values() || [])]) {
