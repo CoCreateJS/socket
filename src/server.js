@@ -23,7 +23,6 @@
 import { WebSocket, WebSocketServer } from './core/index.js';
 import { URL } from 'node:url';
 import { uuid } from '@cocreate/utils';
-import { addAwareness, clearAwareness, removeAwareness } from '@cocreate/utils/awareness';
 import { decode, decodeSegments } from '@cocreate/coson';
 import { safeSend, receiveSocketSegment, releaseSocketSegments, clearSocketSegments } from './core/transport.js';
 import { on as eventsOn, once as eventsOnce, off as eventsOff, emit as eventsEmit } from '@cocreate/events/core';
@@ -72,9 +71,6 @@ const targetValues = value => value === undefined ? [] : Array.isArray(value) ? 
 const matchesTarget = (target, value) => target === undefined || target === '' ||
     Array.isArray(target) && target.length === 0 || value != null &&
     targetValues(target).some(candidate => String(candidate) === String(value));
-const hasAwarenessRouting = data => data.success !== false && !data.error &&
-    /\.(create|update|delete)$/.test(data.execute || '') &&
-    Array.isArray(data.awareness) && data.awareness.length > 0;
 
 /**
  *
@@ -103,8 +99,7 @@ export class SocketServer {
         this.clients = new Map();
         this.clientWrites = new Map();
         this.sockets = new Map();
-        this.socketViews = new Sockets(this);
-        this.awareness = new Map();
+        this.socketViews = new Sockets(this);
         this.users = new Map();
 
         // Extract isolated helper properties directly from the server instance
@@ -656,20 +651,6 @@ export class SocketServer {
         return write;
     }
 
-    setAwareness(socket, references) {
-        if (!socket?.organizationId || !socket?.clientId || this.sockets.get(socket.id) !== socket) return;
-        addAwareness(this.awareness, socket.organizationId, references, socket.clientId);
-    }
-
-    registerAwareness(data) {
-        if (!Array.isArray(data.awareness) || data.success === false || data.error) return;
-        const socket = this.sockets.get(data.socketId);
-        if (!socket || socket.organizationId !== data.organizationId || socket.clientId !== data.clientId) return;
-        if (data.serverId && data.serverId !== this.serverId) return;
-        if (data.workerId != null && this.workerId != null && String(data.workerId) !== String(this.workerId)) return;
-        this.setAwareness(socket, data.awareness);
-    }
-
     getClients(data) {
         try {
             const clients = new Map();
@@ -745,7 +726,6 @@ export class SocketServer {
                 if (clientSocketsMap.size === 0) {
                     organization.clients.delete(clientId);
                     this.saveClientPresence(socket, false);
-                    removeAwareness(this.awareness, organizationId, clientId);
                 }
 
                 if (organization.clients.size === 0) {
@@ -850,7 +830,6 @@ export class SocketServer {
             const org = this.organizations.get(orgId);
             if (!org) continue;
 
-            clearAwareness(this.awareness, orgId);
 
             console.log(`[@cocreate/socket] Evicting organization instantly (Shedding/Drain): ${orgId}`);
 
@@ -1151,13 +1130,12 @@ export class SocketServer {
             }
 
             if (isServerPeer) {
-                const hasRouteSelector = ['cluster', 'server', 'worker', 'client'].some(key => data[key] !== undefined) ||
-                    hasAwarenessRouting(data);
+                const hasRouteSelector = ['cluster', 'server', 'worker', 'client'].some(key => data[key] !== undefined);
                 const isTargetedHere = matchesTarget(data.cluster,
                     this.server.clusterId ?? this.server.cluster_id) &&
                     matchesTarget(data.server, this.serverId) &&
                     matchesTarget(data.worker, this.workerId ?? 0);
-                const sendsToClients = data.client !== undefined || hasAwarenessRouting(data);
+                const sendsToClients = data.client !== undefined;
                 const hasFanoutSelectors = ['cluster', 'server', 'worker', 'client'].some(key =>
                     Array.isArray(data[key]) && (data[key].length === 0 || data[key].length > 1));
                 if (hasRouteSelector && (sendsToClients || !isTargetedHere || hasFanoutSelectors)) {
