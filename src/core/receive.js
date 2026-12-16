@@ -50,13 +50,14 @@ export async function receiveMessage(payload, {
     }
 
     if (typeof payload?.execute === "string") emit(payload.execute, payload);
-    if (uuid && (result !== undefined || error)) {
+    if (uuid && payload.request === true) {
         let response = result && typeof result === "object"
             ? { ...payload, ...result }
             : { ...payload, ...(result === undefined ? {} : { result }) };
         if (error) response = errorResult(response, error);
         response.uuid = uuid;
         response.execute = payload.execute;
+        delete response.request;
         response.response = true;
         await respond(response);
     }
