@@ -1140,8 +1140,10 @@ export class SocketServer {
         }
     }
 
-    async request(sockets, data, { timeoutMs = 0 } = {}) {
-        const payload = { ...data, uuid: data?.uuid || uuid() };
+    async request(sockets, data) {
+        const candidates = [...sockets];
+        const timeoutMs = this.config?.retry?.timeout ?? defaultSocketConfig.retry.timeout;
+        const payload = { ...data, uuid: data?.uuid || uuid(), request: true };
         const { uuid: requestId } = payload;
         if (this.pendingRequests.has(requestId))
             throw new Error(`A Socket request with UUID ${requestId} is already pending.`);
@@ -1153,17 +1155,13 @@ export class SocketServer {
                 cleanup();
                 resolve(value);
             };
-            const expectedSocketId = payload.socketId;
-            const expectedClientId = payload.clientId;
             this.pendingRequests.set(requestId, {
                 listener,
                 request: payload,
-                accept: value =>
-                    (!expectedSocketId || value.socketId === expectedSocketId) &&
-                    (!expectedClientId ||
-                        (Array.isArray(expectedClientId)
-                            ? expectedClientId.includes(value.clientId)
-                            : value.clientId === expectedClientId))
+                accept: value => value.response === true && candidates.some(socket =>
+                    socket.id === value.socketId &&
+                    socket.clientId === value.clientId &&
+                    socket.organizationId === value.organizationId)
             });
             this.once(requestId, listener);
             cleanup = () => {
@@ -1183,7 +1181,7 @@ export class SocketServer {
 
         const sent = Symbol("socket-request-sent");
         const transmission = Promise.resolve()
-            .then(() => this.send(sockets, payload))
+            .then(() => this.send(candidates, payload))
             .then(delivery => {
                 if (!delivery)
                     throw new Error("No Socket recipients for request " + requestId + ".");
