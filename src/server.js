@@ -23,8 +23,8 @@
 import { WebSocket, WebSocketServer } from './core/index.js';
 import { URL } from 'node:url';
 import { uuid } from '@cocreate/utils';
-import { encode, decode, decodeSegments } from '@cocreate/coson';
-import { safeSend, receiveSocketSegment, releaseSocketSegments, clearSocketSegments } from './core/transport.js';
+import { encode, encodeSegments, decode, decodeSegments } from '@cocreate/coson';
+import { getSocketFrameSize, sendSocketSegments, receiveSocketSegment, releaseSocketSegments, clearSocketSegments } from './core/transport.js';
 import { on as eventsOn, once as eventsOnce, off as eventsOff, emit as eventsEmit } from '@cocreate/events/core';
 import { receiveMessage } from './core/receive.js';
 import SocketClient from './client.js';
@@ -112,8 +112,6 @@ export class SocketServer {
             configQueue: new Map()
         });
         Object.defineProperty(this.client, 'serverRuntime', { value: server });
-        this.client.has = (clientId, organizationId) =>
-            this.socketViews.organizations.get(organizationId)?.clients.has(clientId) ?? false;
         this.client.socketConfig = this.config;
         this.client.clientId = uuid();
         this.client.clientInfo = {
@@ -1250,13 +1248,24 @@ export class SocketServer {
 
     async send(sockets, data, options = {}) {
         const { authorize = true, ...transportOptions } = options;
+        const frameSize = getSocketFrameSize(this.server.config.get('socket.chunkSize'));
+        const encodingOptions = { operators: false, ...transportOptions };
         const payload = { ...data };
         delete payload.broadcast;
         delete payload.apiKey;
         delete payload.authenticated;
         if (authorize && await this.authorize?.request(payload) !== true) return false;
         for (const socket of sockets) {
-            const bytes = await safeSend(socket, payload, transportOptions, this.server.config.get('socket.chunkSize'));
+            if (socket.readyState !== 1) continue;
+            let bytes;
+            try {
+                bytes = typeof socket.sendEnvelope === 'function'
+                    ? await socket.sendEnvelope(payload, { ...encodingOptions, frameSize })
+                    : await sendSocketSegments(socket, encodeSegments(payload, encodingOptions), { frameSize, deadline: encodingOptions.deadline });
+            } catch (error) {
+                console.error('[@cocreate/socket] Socket write failed:', error);
+                continue;
+            }
             if (!bytes) continue;
             if (authorize) this.server.emit("notification", { sent: [socket.clientId] });
             this.server.usage.send({ organizationId: socket.organizationId, type: "egress", payload, bytes });
