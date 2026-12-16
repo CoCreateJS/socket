@@ -650,7 +650,7 @@ export class SocketServer {
             const remaining = { $nor: empty.$or };
             // A reconnect can overlap the filtered update. Read back and repair
             // the flag if presence changed between selection and mutation.
-            for (;;) {
+            for (; ;) {
                 const result = await execute({ execute: "db.object.read", object: { uuid: clientId } });
                 const client = result?.object?.[0];
                 if (!client) return;
@@ -770,10 +770,12 @@ export class SocketServer {
             !(Array.isArray(data.server) && !data.server.length)) {
             const servers = targetValues(data.server);
             query.$or = [
-                { type: 'server', $or: [
-                    { clusterId: { $ne: currentCluster } },
-                    { serverId: { $in: servers } }
-                ] },
+                {
+                    type: 'server', $or: [
+                        { clusterId: { $ne: currentCluster } },
+                        { serverId: { $in: servers } }
+                    ]
+                },
                 ...(matchesTarget(data.server, this.serverId)
                     ? [{ [`workers.worker-${localWorkerKey}.serverId`]: this.serverId }]
                     : [])
@@ -796,8 +798,10 @@ export class SocketServer {
         } else if (clientTarget !== undefined && clientTarget !== '' && !(Array.isArray(clientTarget) && !clientTarget.length)) {
             query.clientId = { $in: targetValues(clientTarget) };
         }
-        const result = await this.server.db.execute({ execute: 'db.object.read', array: 'clients', ...scope,
-            filter: { query, limit: 0 } }, { send: false });
+        const result = await this.server.db.execute({
+            execute: 'db.object.read', array: 'clients', ...scope,
+            filter: { query, limit: 0 }
+        }, { send: false });
         if (!result || result.success === false || errorsInResult(result)) return [];
 
         const records = [];
@@ -816,10 +820,12 @@ export class SocketServer {
                 const external = String(clusterId ?? '') !== String(currentCluster ?? '');
                 if (!external && String(serverId) === String(this.serverId) &&
                     data.worker !== undefined && !matchesTarget(data.worker, workerId)) continue;
-                records.push({ clientId, serverId, workerId, clusterId, type: record.type,
+                records.push({
+                    clientId, serverId, workerId, clusterId, type: record.type,
                     host: record.host || record.clientInfo?.host || data.host || this.server.host,
                     port: Number(record.workerHttpsPort ?? record.clientInfo?.workerHttpsPort ??
-                        Number(this.server.config?.get?.('ports.workerBase') ?? this.server.config?.get?.('ports')?.workerBase ?? 8000) + Number(workerId)) });
+                        Number(this.server.config?.get?.('ports.workerBase') ?? this.server.config?.get?.('ports')?.workerBase ?? 8000) + Number(workerId))
+                });
             }
         }
         records.sort((a, b) => String(a.clusterId).localeCompare(String(b.clusterId)) ||
@@ -887,8 +893,10 @@ export class SocketServer {
                         if (clientTarget !== undefined) scopeSelectors.client = clientTarget;
                         if (awarenessSupplied) scopeSelectors.awareness = data.awareness;
                     }
-                    out.push({ ...representative, local: localWorker, scope: scopeSelectors,
-                        clientIds: [...new Set(workerItems.map(value => value.clientId).filter(Boolean))] });
+                    out.push({
+                        ...representative, local: localWorker, scope: scopeSelectors,
+                        clientIds: [...new Set(workerItems.map(value => value.clientId).filter(Boolean))]
+                    });
                 }
             }
         }
@@ -906,8 +914,10 @@ export class SocketServer {
                 ? 'localhost'
                 : `${destination.serverId}.${destination.host}`;
             const key = `${destination.serverId}:${destination.workerId}:${host}:${destination.port}`;
-            if (!byEndpoint.has(key)) byEndpoint.set(key, { ...destination, address: host,
-                clientIds: new Set(destination.clientIds || []) });
+            if (!byEndpoint.has(key)) byEndpoint.set(key, {
+                ...destination, address: host,
+                clientIds: new Set(destination.clientIds || [])
+            });
             if (destination.clientId) byEndpoint.get(key).clientIds.add(destination.clientId);
         }
         const endpoints = [...byEndpoint.values()];
@@ -930,8 +940,8 @@ export class SocketServer {
                 ...destination.scope,
                 host: `${protocol}://${destination.address}:${destination.port}`,
                 _socketRoute: [...new Set([...(Array.isArray(data._socketRoute) ? data._socketRoute : []),
-                    `${this.server.clusterId ?? this.server.cluster_id ?? ''}:${this.serverId}:${this.workerId ?? 0}`,
-                    `${destination.clusterId ?? ''}:${destination.serverId}:${destination.workerId}`])],
+                `${this.server.clusterId ?? this.server.cluster_id ?? ''}:${this.serverId}:${this.workerId ?? 0}`,
+                `${destination.clusterId ?? ''}:${destination.serverId}:${destination.workerId}`])],
                 ...(uuid ? { uuid } : {})
             };
             return this.client.send(payload, { timeoutMs: options.timeoutMs });
@@ -1388,7 +1398,8 @@ export class SocketServer {
                 delete peerData.socketId;
                 const pending = peerData.uuid && this.pendingRequests.get(peerData.uuid);
                 if (pending) {
-                    await receiveMessage({ ...peerData,
+                    await receiveMessage({
+                        ...peerData,
                         socketId: pending.request?.socketId,
                         clientId: pending.request?.clientId
                     }, {
@@ -1421,17 +1432,23 @@ export class SocketServer {
                         try {
                             const response = await this.request({ ...data, socketId: undefined, clientId: undefined },
                                 { excludeSocketId: socket.id });
-                            return this._safeSend(socket, { ...response, execute: data.execute,
-                                uuid: data.uuid, response: true }, { operators: true });
+                            return this._safeSend(socket, {
+                                ...response, execute: data.execute,
+                                uuid: data.uuid, response: true
+                            }, { operators: true });
                         } catch (error) {
-                            return this._safeSend(socket, { execute: data.execute, uuid: data.uuid,
-                                response: true, success: false, error: [error.message] }, { operators: true });
+                            return this._safeSend(socket, {
+                                execute: data.execute, uuid: data.uuid,
+                                response: true, success: false, error: [error.message]
+                            }, { operators: true });
                         }
                     }
                     await this.send(data, { excludeSocketId: socket.id });
                     if (sendsToClients || !isTargetedHere) {
-                        return this._safeSend(socket, { execute: data.execute,
-                            uuid: data.uuid, response: true, success: true }, { operators: true });
+                        return this._safeSend(socket, {
+                            execute: data.execute,
+                            uuid: data.uuid, response: true, success: true
+                        }, { operators: true });
                     }
                 }
             }
@@ -1450,22 +1467,28 @@ export class SocketServer {
                 const existing = this.peerRequests.get(peerRequestKey);
                 if (existing) {
                     const response = await existing.promise;
-                    if (response) await this._safeSend(socket, { ...response, socketId: socket.id,
-                        clientId: socket.clientId, organizationId });
+                    if (response) await this._safeSend(socket, {
+                        ...response, socketId: socket.id,
+                        clientId: socket.clientId, organizationId
+                    });
                     return;
                 }
                 const retryTimeout = Number(this.config?.retry?.timeout) > 0
                     ? Number(this.config.retry.timeout)
                     : defaultSocketConfig.retry.timeout;
                 if (this.peerRequests.size >= 2048) {
-                    await this._safeSend(socket, { execute: data.execute, uuid: data.uuid,
-                        response: true, success: false, error: ['Peer request capacity reached'] });
+                    await this._safeSend(socket, {
+                        execute: data.execute, uuid: data.uuid,
+                        response: true, success: false, error: ['Peer request capacity reached']
+                    });
                     return;
                 }
                 let resolvePeerRequest;
                 const promise = new Promise(resolve => { resolvePeerRequest = resolve; });
-                peerRequest = { promise, resolve: resolvePeerRequest, response: null,
-                    expires: Infinity, retention: retryTimeout };
+                peerRequest = {
+                    promise, resolve: resolvePeerRequest, response: null,
+                    expires: Infinity, retention: retryTimeout
+                };
                 this.peerRequests.set(peerRequestKey, peerRequest);
             }
             try {
@@ -1555,7 +1578,7 @@ export class SocketServer {
             }
         });
         // The timeout can fire while transport writes are still pending.
-        response.catch(() => {});
+        response.catch(() => { });
 
         const sent = Symbol("socket-request-sent");
         const transmission = Promise.resolve()
@@ -1582,45 +1605,20 @@ export class SocketServer {
         delete cleanData.broadcast;
         delete cleanData.apiKey;
         delete cleanData.authenticated;
-        for (const property of ["broadcastClient", "broadcastSender"]) {
-            if (cleanData[property] === "false") cleanData[property] = false;
-        }
-        if (cleanData.filter?.query) {
-            cleanData.filter = { ...cleanData.filter, query: { ...cleanData.filter.query } };
-            for (const key of ['uuid', '_id']) {
-                if (cleanData.filter.query[key]?.$eq === '$userId') delete cleanData.filter.query[key];
-            }
-        }
-        if (hasAwarenessRouting(data)) cleanData.broadcastClient = true;
 
-        const origin = data.response === true && data.uuid ? client.get(data.socketId) : undefined;
+        if (cleanData.filter?.query) {
+            if (cleanData.filter.query['uuid']?.$eq === '$userId') delete cleanData.filter.query['uuid'];
+        }
+
+        if (await this.authorize?.request(cleanData) !== true) return;
+
         const sockets = [...client.values()];
         const socketIdIndex = sockets.findIndex(socket => socket.id === cleanData.socketId);
         if (socketIdIndex > 0) sockets.unshift(sockets.splice(socketIdIndex, 1)[0]);
-        const sent = [];
         for (const socket of sockets) {
-            if (socket.id === options.excludeSocketId ||
-                options.peerDelivery && socket.clientInfo?.type === 'server') continue;
-            let payload = cleanData;
-            if (this.authorize && socket !== origin) {
-                payload = {
-                    ...cleanData,
-                    userId: socket.userId,
-                    ...(cleanData.filter ? { filter: structuredClone(cleanData.filter) } : {})
-                };
-                delete payload.authorize;
-                if (!socket.userId) delete payload.userId;
-                try {
-                    if (await this.authorize.request(payload) !== true) continue;
-                } catch {
-                    continue;
-                }
-            }
-            delete payload.apiKey;
-            delete payload.authenticated;
-            const delivery = await client.send(payload, options, [socket]);
+            const delivery = await client.send(cleanData, options, [socket]);
             if (!delivery) continue;
-            sent.push(clientId);
+            this.server.emit("notification", { sent: [clientId] });
             this.server.usage.send({
                 organizationId: delivery.socket.organizationId,
                 type: "egress",
@@ -1629,8 +1627,6 @@ export class SocketServer {
             });
             break;
         }
-        this.server.emit("notification", { sent });
-        return options.returnRecipients ? sent : undefined;
     }
 
     // Direct protocol writes use the same physical transport as logical clients.
