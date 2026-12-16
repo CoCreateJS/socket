@@ -67,10 +67,6 @@ function isApplicationMessage(data) {
         !(data.execute && socketProtocolExecutes.has(data.execute)));
 }
 
-const targetValues = value => value === undefined ? [] : Array.isArray(value) ? value : [value];
-const matchesTarget = (target, value) => target === undefined || target === '' ||
-    Array.isArray(target) && target.length === 0 || value != null &&
-    targetValues(target).some(candidate => String(candidate) === String(value));
 
 /**
  *
@@ -1087,41 +1083,6 @@ export class SocketServer {
                     response: true,
                     success: true
                 }, { operators: true });
-            }
-
-            if (isServerPeer) {
-                const hasRouteSelector = ['cluster', 'server', 'worker', 'client'].some(key => data[key] !== undefined);
-                const isTargetedHere = matchesTarget(data.cluster,
-                    this.server.clusterId ?? this.server.cluster_id) &&
-                    matchesTarget(data.server, this.serverId) &&
-                    matchesTarget(data.worker, this.workerId ?? 0);
-                const sendsToClients = data.client !== undefined;
-                const hasFanoutSelectors = ['cluster', 'server', 'worker', 'client'].some(key =>
-                    Array.isArray(data[key]) && (data[key].length === 0 || data[key].length > 1));
-                if (hasRouteSelector && (sendsToClients || !isTargetedHere || hasFanoutSelectors)) {
-                    if (!sendsToClients && !isTargetedHere && data.uuid) {
-                        try {
-                            const response = await this.request({ ...data, socketId: undefined, clientId: undefined },
-                                { excludeSocketId: socket.id });
-                            return this._safeSend(socket, {
-                                ...response, execute: data.execute,
-                                uuid: data.uuid, response: true
-                            }, { operators: true });
-                        } catch (error) {
-                            return this._safeSend(socket, {
-                                execute: data.execute, uuid: data.uuid,
-                                response: true, success: false, error: [error.message]
-                            }, { operators: true });
-                        }
-                    }
-                    await this.send(data, { excludeSocketId: socket.id });
-                    if (sendsToClients || !isTargetedHere) {
-                        return this._safeSend(socket, {
-                            execute: data.execute,
-                            uuid: data.uuid, response: true, success: true
-                        }, { operators: true });
-                    }
-                }
             }
 
             Object.defineProperty(data, Symbol.for("cocreate.socket.routed"), { value: true });
