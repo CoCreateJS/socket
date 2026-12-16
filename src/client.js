@@ -497,7 +497,7 @@ const CoCreateSocketClient = {
                         console.error("Failed to broadcast local socket message", error);
                     });
             },
-            shouldProcess: payload => payload.execute === "connect" ||
+            shouldProcess: payload => payload.request === true || payload.execute === "connect" ||
                 payload.clientId !== this.clientId ||
                 payload.frameId !== this.frameId ||
                 payload.broadcastSender !== false,
@@ -513,16 +513,16 @@ const CoCreateSocketClient = {
         const CoCreate = isBrowser ? window.CoCreate : globalThis.CoCreate;
         const module = CoCreate?.[moduleName];
         if (!module) {
-            if (message?.uuid) throw new Error(`No CoCreate module handles ${message.execute}.`);
+            if (message?.request === true) throw new Error(`No CoCreate module handles ${message.execute}.`);
             return undefined;
         }
 
         if (typeof module.execute === "function") {
-            return module.execute(message, { send: true });
+            return module.execute(message);
         } else if (typeof module.send === "function") {
             return module.send(message);
         }
-        if (message?.uuid) throw new Error(`CoCreate module ${moduleName} cannot execute messages.`);
+        if (message?.request === true) throw new Error(`CoCreate module ${moduleName} cannot execute messages.`);
         return undefined;
     },
 
@@ -620,6 +620,7 @@ const CoCreateSocketClient = {
             data.userId = this.userId;
 
         if (!data.uuid) data.uuid = uuid();
+        data.request = true;
 
         if (!data.namespace) delete data.namespace;
 
