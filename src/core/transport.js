@@ -1,5 +1,4 @@
 import config from '@cocreate/config';
-import { encodeSegments } from '@cocreate/coson';
 import { createSegments, createSegmentManifest, SegmentAssembler } from './segments.js';
 
 export function getSocketFrameSize(value = config.get('socket.chunkSize')) {
@@ -97,18 +96,4 @@ export function releaseSocketSegments(state, segments) {
 export function clearSocketSegments(state) {
     state?.segmentAssembler?.clear();
     if (state) delete state.segmentAssembler;
-}
-
-/** Write one envelope to an open physical socket; report transport failure. */
-export async function safeSend(socket, payload, options = { operators: false }, chunkSize) {
-    try {
-        if (!socket || socket.readyState !== 1) return false;
-        const frameSize = getSocketFrameSize(chunkSize);
-        if (typeof socket.sendEnvelope === 'function')
-            return await socket.sendEnvelope(payload, { ...options, frameSize });
-        return await sendSocketSegments(socket, encodeSegments(payload, options), { frameSize, deadline: options.deadline });
-    } catch (error) {
-        console.error('[@cocreate/socket] Error safely writing to socket:', error);
-        return false;
-    }
 }
