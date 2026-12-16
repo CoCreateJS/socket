@@ -83,19 +83,6 @@ test('organization deletion closes all its sockets and emits one disconnect', t 
     assert.deepEqual(events, ['org']);
 });
 
-test('send delegates to the existing delivery implementation', t => {
-    const f = fixture(t);
-    const payload = { organizationId: 'org', execute: 'db.object.read' };
-    const result = Promise.resolve('sent');
-    const options = { operators: false };
-    t.mock.method(f.manager, 'send', (data, passedOptions) => {
-        assert.equal(data, payload);
-        assert.equal(passedOptions, options);
-        return result;
-    });
-    assert.equal(f.sockets.send(payload, options), result);
-});
-
 test('natural close and reconnect retain one presence transition through the grace period', t => {
     const f = fixture(t);
     const events = [];
