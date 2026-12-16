@@ -1,5 +1,3 @@
-import { safeSend } from './transport.js';
-
 /** Map-like views over the Socket Server's existing lifecycle and indexes. */
 class Collection {
     #source;
@@ -50,15 +48,6 @@ class ClientSockets extends Collection {
             clientId: { value: clientId },
             organizationId: { value: organizationId }
         });
-    }
-    async send(payload, options = {}, candidates = this.values()) {
-        for (const socket of candidates) {
-            if (socket.id === options.excludeSocketId ||
-                options.peerDelivery && socket.clientInfo?.type === 'server') continue;
-            const bytes = await safeSend(socket, payload, options, this.root.manager.server.config.get('socket.chunkSize'));
-            if (bytes) return { socket, bytes };
-        }
-        return false;
     }
     add(socket) {
         if (socket.clientId !== this.clientId ||
@@ -156,5 +145,5 @@ export default class Sockets extends Collection {
             if (this.get(id) === socket) this.manager.delete(socket);
         }
     }
-    send(data, options) { return this.manager.send(data, options); }
+    send(sockets, data, options) { return this.manager.send(sockets, data, options); }
 }
