@@ -22,8 +22,7 @@
  * For details, visit <https://CoCreateJS.com/licenses/> or contact us at sales@CoCreateJS.com.
  */
 
-import { ObjectId, uid, uuid, getLocation } from "@cocreate/utils";
-import { on as sharedOn, once as sharedOnce, off as sharedOff, emit as sharedEmit } from "@cocreate/events/core";
+import { ObjectId, uid, uuid, getLocation, on as sharedOn, once as sharedOnce, off as sharedOff, emit as sharedEmit } from "@cocreate/utils";
 import { encodeSegments, decode, decodeSegments } from "@cocreate/coson";
 import config from "@cocreate/config";
 import { defaultSocketConfig, resolveSocketConfig } from "./core/config.js";

@@ -22,10 +22,9 @@
 
 import { WebSocket, WebSocketServer } from './core/index.js';
 import { URL } from 'node:url';
-import { uuid } from '@cocreate/utils';
+import { uuid, on as eventsOn, once as eventsOnce, off as eventsOff, emit as eventsEmit } from '@cocreate/utils';
 import { encode, encodeSegments, decode, decodeSegments } from '@cocreate/coson';
 import { getSocketFrameSize, sendSocketSegments, receiveSocketSegment, releaseSocketSegments, clearSocketSegments } from './core/transport.js';
-import { on as eventsOn, once as eventsOnce, off as eventsOff, emit as eventsEmit } from '@cocreate/events/core';
 import { receiveMessage } from './core/receive.js';
 import SocketClient from './client.js';
 import Sockets from './core/sockets.js';

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { SocketClient } from "../../src/client.js";
+import { on, off } from "@cocreate/utils";
 import { decodeSegments } from "@cocreate/coson";
 import { receiveSocketSegment, releaseSocketSegments } from "../../src/core/transport.js";
 
@@ -52,9 +53,9 @@ test("incoming module execution and full-path event emission are independent", a
     const execute = message => seen.push(["module", message.execute]);
     const listener = message => seen.push(["event", message.execute]);
     globalThis.CoCreate = { example: { execute } };
-    SocketClient.on("example.object.update", listener);
+    on("example.object.update", listener);
     t.after(() => {
-        SocketClient.off("example.object.update", listener);
+        off("example.object.update", listener);
         if (previous === undefined) delete globalThis.CoCreate;
         else globalThis.CoCreate = previous;
     });
