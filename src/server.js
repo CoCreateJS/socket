@@ -1117,8 +1117,13 @@ export class SocketServer {
                         return undefined;
                     },
                     respond: response => {
-                        if (peerRequest) peerRequest.response = response;
-                        const payload = { ...response };
+                        const payload = {
+                            ...response,
+                            clusterId: this.server.clusterId,
+                            serverId: this.server.id,
+                            workerId: this.server.workerId
+                        };
+                        if (peerRequest) peerRequest.response = payload;
                         delete payload.apiKey;
                         delete payload.authenticated;
                         const frameSize = getSocketFrameSize(this.server.config.get('socket.frameSize'));
