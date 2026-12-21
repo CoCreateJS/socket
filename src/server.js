@@ -679,6 +679,14 @@ export class SocketServer {
                 if (clientSocketsMap.size === 0) {
                     organization.clients.delete(clientId);
                     this.saveClientPresence(socket, false);
+
+                    this.server.emit('clientDisconnected', {
+                        organizationId,
+                        clientId,
+                        clusterId: this.server.clusterId,
+                        serverId: this.server.id,
+                        workerId: this.server.workerId
+                    });
                 }
 
                 if (organization.clients.size === 0) {
