@@ -466,6 +466,9 @@ export class SocketServer {
             execute: "connect", connectedKey: socket.pathname,
             socketId: socket.id,
             clientId: socket.clientId,
+            clusterId: this.server.clusterId,
+            serverId: this.server.id,
+            workerId: this.server.workerId,
             ...(socket.apiKey ? { apiKey: socket.apiKey } : {})
         }, { operators: false, index: false }));
     }
