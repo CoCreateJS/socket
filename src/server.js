@@ -683,13 +683,7 @@ export class SocketServer {
                     organization.clients.delete(clientId);
                     this.saveClientPresence(socket, false);
 
-                    this.server.emit('clientDisconnected', {
-                        organizationId,
-                        clientId,
-                        clusterId: this.server.clusterId,
-                        serverId: this.server.id,
-                        workerId: this.server.workerId
-                    });
+                    this.emitClientDisconnected(organizationId, clientId);
                 }
 
                 if (organization.clients.size === 0) {
@@ -847,10 +841,11 @@ export class SocketServer {
             }
 
             const presenceWrites = [];
-            for (const sockets of org.clients?.values() ?? []) {
+            for (const [clientId, sockets] of org.clients ?? []) {
                 const socket = sockets.values().next().value;
                 const write = socket && this.saveClientPresence(socket, false);
                 if (write) presenceWrites.push(write);
+                this.emitClientDisconnected(orgId, clientId);
             }
 
             // 4. Remove the organization completely from the registry
@@ -867,6 +862,16 @@ export class SocketServer {
                 this.emitOrganizationDisconnected(orgId, eventDetails);
             }
         }
+    }
+
+    emitClientDisconnected(organizationId, clientId) {
+        this.server.emit('clientDisconnected', {
+            organizationId,
+            clientId,
+            clusterId: this.server.clusterId,
+            serverId: this.server.id,
+            workerId: this.server.workerId
+        });
     }
 
     emitOrganizationDisconnected(organizationId, details = {}) {
