@@ -362,28 +362,9 @@ const CoCreateSocketClient = {
                 continue;
             }
 
-            const notifyDisconnect = (event) => {
-                socket.connected = false;
-                self.connected = false;
-                self.requeueDeferredProbe();
-                if (socket.__disconnectNotified) return;
-                socket.__disconnectNotified = true;
-                self.emit("disconnect", {
-                    execute: "disconnect",
-                    socketId: socket.id,
-                    organizationId: socket.organizationId,
-                    clientId: self.clientId,
-                    clusterId: socket.clusterId,
-                    serverId: socket.serverId,
-                    workerId: socket.workerId,
-                    url: socket.url,
-                    event
-                });
-            };
-
             socket.onclose = function (event) {
                 clearSocketSegments(socket);
-                notifyDisconnect(event);
+                self.notifyDisconnect(socket, event);
                 switch (event.code) {
                     case 1000:
                         reconnectSchedules.get(socket)?.();
@@ -398,7 +379,7 @@ const CoCreateSocketClient = {
 
             socket.onerror = function (event) {
                 clearSocketSegments(socket);
-                notifyDisconnect(event);
+                self.notifyDisconnect(socket, event);
                 if (!isBrowser) console.error("[@cocreate/socket] Server socket transport error:", event.error || event);
                 else if (!window.navigator.onLine)
                     console.log("offline");
@@ -416,6 +397,25 @@ const CoCreateSocketClient = {
      * @environment client
      * @environment server
      */
+    notifyDisconnect(socket, event) {
+        socket.connected = false;
+        this.connected = false;
+        this.requeueDeferredProbe();
+        if (socket.__disconnectNotified) return;
+        socket.__disconnectNotified = true;
+        this.emit("disconnect", {
+            execute: "disconnect",
+            socketId: socket.id,
+            organizationId: socket.organizationId,
+            clientId: this.clientId,
+            clusterId: socket.clusterId,
+            serverId: socket.serverId,
+            workerId: socket.workerId,
+            url: socket.url,
+            event
+        });
+    },
+
     async onMessage(socket, frame, connection = {}) {
         try {
             const complete = receiveEnvelope(socket, frame, typeof frame !== "string", true);
@@ -442,9 +442,8 @@ const CoCreateSocketClient = {
                 reconnectBackoffs.get(connection)?.get(socket.url)?.reset();
                 this.checkMessageQueue();
             } else if (message.execute === "disconnect") {
-                socket.connected = false;
-                this.connected = false;
-                socket.__disconnectNotified = true;
+                this.notifyDisconnect(socket, message);
+                return;
             }
             if (message.error) {
                 console.error(message.execute, message.error);
