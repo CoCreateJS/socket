@@ -450,7 +450,13 @@ export class SocketServer {
                 socket.removeAllListeners();
                 return;
             }
-            self.delete(socket);
+            try {
+                Promise.resolve(self.delete(socket)).catch(error => {
+                    console.error("[@cocreate/socket] Client disconnect cleanup failed:", error);
+                });
+            } catch (error) {
+                console.error("[@cocreate/socket] Client disconnect cleanup failed:", error);
+            }
         });
 
         socket.on("error", () => {
@@ -459,7 +465,13 @@ export class SocketServer {
                 socket.removeAllListeners();
                 return;
             }
-            self.delete(socket);
+            try {
+                Promise.resolve(self.delete(socket)).catch(error => {
+                    console.error("[@cocreate/socket] Client disconnect cleanup failed:", error);
+                });
+            } catch (error) {
+                console.error("[@cocreate/socket] Client disconnect cleanup failed:", error);
+            }
         });
 
         socket.send(encode({
@@ -672,6 +684,7 @@ export class SocketServer {
         const clientId = socket.clientId;
         const socketId = socket.id;
 
+        const cleanup = [];
         const organization = this.organizations.get(organizationId);
         if (organization && organization.clients) {
             const clientSocketsMap = organization.clients.get(clientId);
@@ -681,9 +694,8 @@ export class SocketServer {
 
                 if (clientSocketsMap.size === 0) {
                     organization.clients.delete(clientId);
-                    this.saveClientPresence(socket, false);
-
-                    this.emitClientDisconnected(organizationId, clientId);
+                    cleanup.push(this.saveClientPresence(socket, false));
+                    cleanup.push(this.emitClientDisconnected(organizationId, clientId));
                 }
 
                 if (organization.clients.size === 0) {
@@ -753,6 +765,7 @@ export class SocketServer {
 
         // Explicit cleanup of listeners to protect V8 GC memory allocation bounds
         socket.removeAllListeners();
+        return Promise.all(cleanup);
     }
 
     /**
@@ -840,12 +853,12 @@ export class SocketServer {
                 }
             }
 
-            const presenceWrites = [];
+            const cleanupWrites = [];
             for (const [clientId, sockets] of org.clients ?? []) {
                 const socket = sockets.values().next().value;
                 const write = socket && this.saveClientPresence(socket, false);
-                if (write) presenceWrites.push(write);
-                this.emitClientDisconnected(orgId, clientId);
+                if (write) cleanupWrites.push(write);
+                cleanupWrites.push(this.emitClientDisconnected(orgId, clientId));
             }
 
             // 4. Remove the organization completely from the registry
@@ -854,9 +867,11 @@ export class SocketServer {
             // 5. Emit the global process event cascade (database pools close,
             // schedulers cancel, and usage buffers flush).
             const { propagate, ...eventDetails } = details;
-            if (presenceWrites.length) {
-                void Promise.all(presenceWrites).then(() => {
+            if (cleanupWrites.length) {
+                void Promise.all(cleanupWrites).then(() => {
                     if (!this.organizations.has(orgId)) this.emitOrganizationDisconnected(orgId, eventDetails);
+                }).catch(error => {
+                    console.error(`[@cocreate/socket] Organization disconnect cleanup failed for ${orgId}:`, error);
                 });
             } else {
                 this.emitOrganizationDisconnected(orgId, eventDetails);
@@ -865,12 +880,13 @@ export class SocketServer {
     }
 
     emitClientDisconnected(organizationId, clientId) {
-        this.server.emit('clientDisconnected', {
+        return this.server.emit('clientDisconnected', {
             organizationId,
             clientId,
             clusterId: this.server.clusterId,
             serverId: this.server.id,
-            workerId: this.server.workerId
+            workerId: this.server.workerId,
+            await: true
         });
     }
 

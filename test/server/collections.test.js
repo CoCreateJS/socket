@@ -66,7 +66,7 @@ test('nested client deletion preserves sockets belonging to another organization
     assert.equal(f.sockets.organizations.has('other'), true);
 });
 
-test('organization deletion closes all its sockets and emits one disconnect', t => {
+test('organization deletion closes all its sockets and emits one disconnect', async t => {
     const f = fixture(t);
     const events = [];
     const listener = id => events.push(id);
@@ -80,6 +80,7 @@ test('organization deletion closes all its sockets and emits one disconnect', t 
     assert.equal(f.sockets.organizations.size, 0);
     f.sockets.organizations.delete('org');
     t.mock.timers.tick(60000);
+    await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(events, ['org']);
 });
 
@@ -98,4 +99,63 @@ test('natural close and reconnect retain one presence transition through the gra
     assert.deepEqual(events, ['org']);
     assert.equal(f.sockets.organizations.size, 1);
     assert.equal(f.sockets.organizations.get('org').clients.get('client').size, 1);
+});
+
+test('organization teardown waits for awaited client disconnect cleanup', async t => {
+    const f = fixture(t);
+    const finishCleanup = [];
+    const events = [];
+    f.manager.server = {
+        emit(event, payload) {
+            if (event === 'clientDisconnected') {
+                assert.equal(payload.await, true);
+                events.push(`client:${payload.clientId}`);
+                return new Promise(resolve => { finishCleanup.push(resolve); });
+            }
+            return true;
+        }
+    };
+    const a1 = f.socket('a1', 'client-a');
+    const a2 = f.socket('a2', 'client-a');
+    const b1 = f.socket('b1', 'client-b');
+    f.manager.organizations.set('org', {
+        clients: new Map([
+            ['client-a', new Map([['a1', a1], ['a2', a2]])],
+            ['client-b', new Map([['b1', b1]])]
+        ])
+    });
+    f.manager.clients = new Map();
+    f.manager.sockets = new Map();
+    f.manager.saveClientPresence = () => Promise.resolve();
+    f.manager.emitOrganizationDisconnected = id => events.push(`organization:${id}`);
+
+    f.manager.destroyOrganizations('org');
+    assert.deepEqual(events, ['client:client-a', 'client:client-b']);
+
+    for (const finish of finishCleanup) finish();
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.deepEqual(events, ['client:client-a', 'client:client-b', 'organization:org']);
+});
+
+test('failed client awareness cleanup is reported and blocks organization teardown', async t => {
+    const f = fixture(t);
+    const error = new Error('awareness cleanup failed');
+    let teardown = false;
+    const report = t.mock.method(console, 'error', () => {});
+    f.manager.server = {
+        emit(event) { return event === 'clientDisconnected' ? Promise.reject(error) : true; }
+    };
+    const socket = f.socket('one');
+    f.manager.organizations.set('org', { clients: new Map([['client', new Map([['one', socket]])]]) });
+    f.manager.clients = new Map();
+    f.manager.sockets = new Map();
+    f.manager.saveClientPresence = () => Promise.resolve();
+    f.manager.emitOrganizationDisconnected = () => { teardown = true; };
+
+    f.manager.destroyOrganizations('org');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(teardown, false);
+    assert.equal(report.mock.calls.length, 1);
+    assert.match(report.mock.calls[0].arguments[1].message, /awareness cleanup failed/);
 });

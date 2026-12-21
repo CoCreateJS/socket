@@ -142,7 +142,15 @@ export default class Sockets extends Collection {
         if (!socket) return;
         try { socket.close(1000); }
         finally {
-            if (this.get(id) === socket) this.manager.delete(socket);
+            if (this.get(id) === socket) {
+                try {
+                    Promise.resolve(this.manager.delete(socket)).catch(error => {
+                        console.error('[@cocreate/socket] Client disconnect cleanup failed:', error);
+                    });
+                } catch (error) {
+                    console.error('[@cocreate/socket] Client disconnect cleanup failed:', error);
+                }
+            }
         }
     }
 }
