@@ -371,6 +371,11 @@ const CoCreateSocketClient = {
                 self.emit("disconnect", {
                     execute: "disconnect",
                     socketId: socket.id,
+                    organizationId: socket.organizationId,
+                    clientId: self.clientId,
+                    clusterId: socket.clusterId,
+                    serverId: socket.serverId,
+                    workerId: socket.workerId,
                     url: socket.url,
                     event
                 });
@@ -430,6 +435,9 @@ const CoCreateSocketClient = {
             if (message.execute === "connect") {
                 this.connected = true;
                 socket.connected = true;
+                socket.clusterId = message.clusterId;
+                socket.serverId = message.serverId;
+                socket.workerId = message.workerId;
                 socket.__disconnectNotified = false;
                 reconnectBackoffs.get(connection)?.get(socket.url)?.reset();
                 this.checkMessageQueue();
