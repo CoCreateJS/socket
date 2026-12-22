@@ -629,8 +629,6 @@ const CoCreateSocketClient = {
             data.userId = this.userId;
 
         if (!data.uuid) data.uuid = uuid();
-        data.request = true;
-
         if (!data.namespace) delete data.namespace;
 
         if (!data.room) delete data.room;

@@ -20,7 +20,8 @@ export async function receiveMessage(payload, {
     beforeProcess,
     execute,
     respond,
-    shouldProcess
+    shouldProcess,
+    respondOnUUID = false
 }) {
     const uuid = hasUUID(payload) ? payload.uuid : null;
     const pending = uuid && pendingRequests.get(uuid);
@@ -50,7 +51,8 @@ export async function receiveMessage(payload, {
     }
 
     if (typeof payload?.execute === "string") emit(payload.execute, payload);
-    if (uuid && payload.request === true) {
+    const shouldRespond = payload.request === true || respondOnUUID;
+    if (uuid && shouldRespond) {
         let response = result && typeof result === "object"
             ? { ...payload, ...result }
             : { ...payload, ...(result === undefined ? {} : { result }) };

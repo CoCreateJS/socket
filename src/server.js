@@ -1140,6 +1140,7 @@ export class SocketServer {
                 await receiveMessage(data, {
                     pendingRequests: this.pendingRequests,
                     emit: (event, payload) => this.emit(event, payload),
+                    respondOnUUID: true,
                     execute: async (moduleName, payload) => {
                         const module = this.server[moduleName];
                         if (typeof module?.execute === "function")
