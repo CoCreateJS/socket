@@ -84,6 +84,15 @@ function requestStateKey(url, uuid) {
     return JSON.stringify([url, uuid]);
 }
 
+function requestStateDestination(stateKey) {
+    try {
+        const [url] = JSON.parse(stateKey);
+        return typeof url === 'string' ? url : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
 function receiveEnvelope(socket, frame, isBinary, operators) {
     if (typeof socket.receiveEnvelope === 'function')
         return socket.receiveEnvelope(frame, isBinary, { operators });
@@ -416,7 +425,7 @@ const CoCreateSocketClient = {
     notifyDisconnect(socket, event) {
         socket.connected = false;
         this.connected = false;
-        this.requeueDeferredProbe();
+        this.requeueDeferredProbe(socket);
         if (socket.__disconnectNotified) return;
         socket.__disconnectNotified = true;
         this.emit("disconnect", {
@@ -443,7 +452,7 @@ const CoCreateSocketClient = {
                 releaseEnvelope(socket, complete);
             }
             if (message.execute === "defer") {
-                this.handleDefer(message);
+                this.handleDefer(socket, message);
                 return;
             }
             // Transport open precedes server authentication and message setup.
@@ -530,7 +539,8 @@ const CoCreateSocketClient = {
                 this.emit(event, payload);
             },
             onCorrelated: uuid => {
-                if (this.deferActive) this.resumeDeferred(uuid);
+                if (this.deferActive && (this.deferredProbeUuid === stateKey || this.deferredMessages.has(stateKey)))
+                    this.resumeDeferred(stateKey);
             },
             shouldProcess: payload => payload.request === true || payload.execute === "connect" ||
                 payload.clientId !== this.clientId ||
@@ -608,27 +618,31 @@ const CoCreateSocketClient = {
 
     checkMessageQueue() {
         if (this.deferActive) {
-            for (const [uuid, data] of this.messageQueue) {
-                this.messageQueue.delete(uuid);
+            for (const [stateKey, data] of this.messageQueue) {
+                this.messageQueue.delete(stateKey);
+                const destinationUrl = requestStateDestination(stateKey);
+                const destinationUrls = destinationUrl === undefined ? undefined : [destinationUrl];
                 delete data.status;
                 if (isApplicationMessage(data)) {
-                    if (!this.enqueueDeferred(data, false, uuid)) break;
+                if (!this.enqueueDeferred(data, false, stateKey)) break;
                 } else {
-                    this.transmit(data).then(sent => {
-                        if (!sent) this.messageQueue.set(uuid, data);
-                    }).catch(error => this.rejectPendingMessage(uuid, error));
+                    this.transmit(data, Infinity, destinationUrls).then(sent => {
+                        if (!sent) this.messageQueue.set(stateKey, data);
+                    }).catch(error => this.rejectPendingMessage(stateKey, error));
                 }
             }
-            if (!this.deferredProbeUuid) this.scheduleDeferredProbe(0);
+            if (!this.deferTimer && !this.deferredProbeUuid) this.scheduleDeferredProbe(0);
             return;
         }
         if (this.deferredMessages.size) this.drainDeferred();
         if (this.messageQueue.size > 0) {
-            for (const [uuid, data] of this.messageQueue) {
-                this.messageQueue.delete(uuid);
-                this.transmit(data).then(sent => {
-                    if (!sent) this.messageQueue.set(uuid, data);
-                }).catch(error => this.rejectPendingMessage(uuid, error));
+            for (const [stateKey, data] of this.messageQueue) {
+                this.messageQueue.delete(stateKey);
+                const destinationUrl = requestStateDestination(stateKey);
+                const destinationUrls = destinationUrl === undefined ? undefined : [destinationUrl];
+                this.transmit(data, Infinity, destinationUrls).then(sent => {
+                    if (!sent) this.messageQueue.set(stateKey, data);
+                }).catch(error => this.rejectPendingMessage(stateKey, error));
             }
         }
     },
@@ -677,7 +691,7 @@ const CoCreateSocketClient = {
             Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : configuredTimeout) : options.timeoutMs;
         const deadline = peer ? Date.now() + timeout : Infinity;
         for (const key of requestKeys) this.addListener(UUID, key, requestKeys, resolve, reject, timeout);
-        for (const key of requestKeys) this.pendingMessages.set(key, data);
+        for (const key of requestKeys) this.pendingMessages.set(key, { ...data });
         if (!peer && this.deferActive && isApplicationMessage(data)) {
             delete data.status;
             if (requestKeys.every(key => this.enqueueDeferred(data, true, key)) && this.connected &&
@@ -709,7 +723,7 @@ const CoCreateSocketClient = {
         if (!requestKeys.some(key => this.pendingRequests.has(key))) return;
         if (!sent) {
             data.status = "queued";
-            for (const key of requestKeys) this.messageQueue.set(key, data);
+            for (const key of requestKeys) this.messageQueue.set(key, { ...data });
         }
     },
 
@@ -757,12 +771,16 @@ const CoCreateSocketClient = {
             encoded.binaries.reduce((size, binary) => size + binary.byteLength, 0);
     },
 
-    enqueueDeferred(data, first = false, stateKey = data.uuid) {
+    enqueueDeferred(data, first = false, stateKey = data.uuid, duration) {
         if (!data.uuid) return false;
         if (this.deferredMessages.has(stateKey)) {
             if (first) {
                 const entries = [...this.deferredMessages];
                 const entry = this.deferredMessages.get(stateKey);
+                if (duration !== undefined) {
+                    entry.duration = duration;
+                    entry.readyAt = Date.now() + duration;
+                }
                 this.deferredMessages.clear();
                 this.deferredMessages.set(stateKey, entry);
                 for (const [key, value] of entries) if (key !== stateKey) this.deferredMessages.set(key, value);
@@ -775,7 +793,11 @@ const CoCreateSocketClient = {
                 this.deferredBytes + size > this.maxDeferredBytes) {
                 throw new Error("Socket defer queue capacity exceeded");
             }
-            const entry = { data, size };
+            const entry = {
+                data: { ...data },
+                size,
+                ...(duration !== undefined && { duration, readyAt: Date.now() + duration })
+            };
             if (first) {
                 const entries = [...this.deferredMessages];
                 this.deferredMessages.clear();
@@ -790,23 +812,24 @@ const CoCreateSocketClient = {
         }
     },
 
-    removeDeferred(uuid) {
-        const entry = this.deferredMessages.get(uuid);
+    removeDeferred(stateKey) {
+        const entry = this.deferredMessages.get(stateKey);
         if (!entry) return;
-        this.deferredMessages.delete(uuid);
+        this.deferredMessages.delete(stateKey);
         this.deferredBytes = Math.max(0, this.deferredBytes - entry.size);
     },
 
-    handleDefer(message) {
-        const data = this.pendingMessages.get(message.uuid);
-        this.messageQueue.delete(message.uuid);
+    handleDefer(socket, message) {
+        const stateKey = requestStateKey(socket.key || socket.url, message.uuid);
+        const data = this.pendingMessages.get(stateKey);
+        this.messageQueue.delete(stateKey);
         if (!data) return;
-        this.deferredProbeUuid = null;
+        if (this.deferredProbeUuid === stateKey) this.deferredProbeUuid = null;
         this.deferActive = true;
         const duration = Number(message.duration);
-        this.enqueueDeferred(data, true);
+        this.enqueueDeferred(data, true, stateKey, Number.isFinite(duration) && duration >= 0 ? duration : 3000);
         this.deferDuration = Number.isFinite(duration) && duration >= 0 ? duration : 3000;
-        this.scheduleDeferredProbe(this.deferDuration);
+        if (!this.deferTimer && !this.deferredProbeUuid) this.scheduleDeferredProbe(this.deferDuration);
     },
 
     scheduleDeferredProbe(duration) {
@@ -819,14 +842,29 @@ const CoCreateSocketClient = {
 
     async resumeOneDeferred() {
         if (!this.deferActive || !this.deferredMessages.size) return;
-        const [stateKey, { data }] = this.deferredMessages.entries().next().value;
+        const deferred = [...this.deferredMessages].find(([, entry]) => entry.duration !== undefined);
+        if (!deferred) {
+            this.deferActive = false;
+            this.drainDeferred().catch(error => {
+                console.error("[@cocreate/socket] Failed to drain deferred messages:", error);
+            });
+            return;
+        }
+        const [stateKey, { data, duration, readyAt }] = deferred;
+        const remaining = Math.max(0, (readyAt ?? Date.now()) - Date.now());
+        if (remaining) {
+            this.scheduleDeferredProbe(remaining);
+            return;
+        }
         this.removeDeferred(stateKey);
         this.deferredProbeUuid = stateKey;
+        const destinationUrl = requestStateDestination(stateKey);
+        const destinationUrls = destinationUrl === undefined ? undefined : [destinationUrl];
         try {
-            const sent = await this.transmit(data);
+            const sent = await this.transmit(data, Infinity, destinationUrls);
             if (!sent) {
                 if (this.deferredProbeUuid === stateKey) this.deferredProbeUuid = null;
-                this.enqueueDeferred(data, true, stateKey);
+                this.enqueueDeferred(data, true, stateKey, duration);
             }
         } catch (error) {
             if (this.deferredProbeUuid === stateKey) this.deferredProbeUuid = null;
@@ -834,17 +872,25 @@ const CoCreateSocketClient = {
         }
     },
 
-    requeueDeferredProbe() {
+    requeueDeferredProbe(socket) {
         const stateKey = this.deferredProbeUuid;
         if (!stateKey) return;
+        if (requestStateDestination(stateKey) !== (socket.key || socket.url)) return;
         this.deferredProbeUuid = null;
         const data = this.pendingMessages.get(stateKey);
-        if (data) this.enqueueDeferred(data, true, stateKey);
+        if (data) this.enqueueDeferred(data, true, stateKey, 0);
     },
 
-    resumeDeferred(uuid) {
-        this.removeDeferred(uuid);
-        this.deferredProbeUuid = null;
+    resumeDeferred(stateKey) {
+        if (this.deferredProbeUuid !== stateKey && !this.deferredMessages.has(stateKey)) return;
+        this.removeDeferred(stateKey);
+        if (this.deferredProbeUuid === stateKey) this.deferredProbeUuid = null;
+        const nextDeferred = [...this.deferredMessages.values()].find(entry => entry.duration !== undefined);
+        if (nextDeferred) {
+            const remaining = Math.max(0, (nextDeferred.readyAt ?? Date.now()) - Date.now());
+            if (!this.deferTimer && !this.deferredProbeUuid) this.scheduleDeferredProbe(remaining);
+            return;
+        }
         this.deferActive = false;
         clearTimeout(this.deferTimer);
         this.deferTimer = null;
@@ -858,17 +904,19 @@ const CoCreateSocketClient = {
         this.drainingDeferred = true;
         try {
             while (!this.deferActive && this.deferredMessages.size) {
-                const [stateKey, { data }] = this.deferredMessages.entries().next().value;
+                const [stateKey, { data, duration }] = this.deferredMessages.entries().next().value;
                 this.removeDeferred(stateKey);
                 let sent;
+                const destinationUrl = requestStateDestination(stateKey);
+                const destinationUrls = destinationUrl === undefined ? undefined : [destinationUrl];
                 try {
-                    sent = await this.transmit(data);
+                    sent = await this.transmit(data, Infinity, destinationUrls);
                 } catch (error) {
                     this.rejectPendingMessage(stateKey, error);
                     continue;
                 }
                 if (!sent) {
-                    this.enqueueDeferred(data, false, stateKey);
+                    this.enqueueDeferred(data, false, stateKey, duration);
                     break;
                 }
             }
