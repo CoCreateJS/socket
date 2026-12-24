@@ -342,7 +342,8 @@ const CoCreateSocketClient = {
                 opt = encodeURIComponent(opt);
 
                 const WebSocketClass = await getWebSocketClass();
-                socket = new WebSocketClass(url, opt);
+                const localEndpoint = /^wss?:\/\/(localhost|127\.0\.0\.1)(?::|\/)/i.test(url);
+                socket = new WebSocketClass(url, opt, localEndpoint ? { rejectUnauthorized: false } : undefined);
                 socket.binaryType = "arraybuffer";
                 socket.id = options.socketId;
                 socket.connected = false;
@@ -934,12 +935,8 @@ const CoCreateSocketClient = {
                     protocol = "ws";
                 }
             } else if (location.protocol !== "https:") protocol = "ws";
-        } else {
-            if (typeof host === "string") {
-                if (host.includes("localhost") || host.includes("127.0.0.1")) {
-                    protocol = "ws";
-                }
-            }
+        } else if (typeof host === "string" && host.includes("127.0.0.1")) {
+            protocol = "ws";
         }
 
         let url,

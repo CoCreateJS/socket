@@ -256,7 +256,7 @@ export class SocketServer {
         const base = Number(this.server.config?.get?.('ports.workerBase') ??
             this.server.config?.get?.('ports')?.workerBase ?? 8000);
         const workerId = this.server.workerId ?? 0;
-        const workerHttpsPort = this.server.workerHttpsPort ?? base + Number(workerId);
+        const workerHttpsPort = this.server.workerHttpsPort ?? base + Math.max(0, Number(workerId) - 1);
         this.client.clientInfo = {
             ...this.client.clientInfo,
             type: 'server',
@@ -367,7 +367,12 @@ export class SocketServer {
                 socket.clientInfo = options.clientInfo;
                 socket.pathname = request.url;
                 socket.origin = request.headers.origin;
-                socket.host = request.headers.host;
+                const transportHost = request.headers.host;
+                const internalEndpoint = options.clientInfo?.type === 'server' ||
+                    /^localhost(?::|$)/i.test(transportHost || '');
+                socket.host = internalEndpoint
+                    ? organization?.host || self.server.host || transportHost
+                    : transportHost;
 
                 if (!socket.host && socket.origin && socket.origin !== "null") {
                     if (socket.origin.includes("://"))
@@ -376,7 +381,7 @@ export class SocketServer {
                 }
 
                 socket.socketUrl =
-                    protocol + "://" + socket.host + socket.pathname;
+                    protocol + "://" + transportHost + socket.pathname;
 
                 if (
                     !organization ||
@@ -1035,7 +1040,10 @@ export class SocketServer {
             data.socketId = socket.id;
             data.clientId = socket.clientId;
             data.organizationId = organizationId;
-            data.host = socket.host;
+            // Send uses host as the transport endpoint. Keep an already-resolved DB
+            // scope intact and only use the socket host for unresolved requests.
+            if (data.execute?.startsWith('db.') && data.storage !== undefined && data.database !== undefined) delete data.host;
+            else data.host = socket.host;
             if (!isServerPeer) {
                 delete data.worker;
                 delete data.workerId;
