@@ -712,12 +712,12 @@ const CoCreateSocketClient = {
                         Math.max(0, Math.min(backoff.next(), deadline - Date.now()))));
                 }
                 if (requestKeys.some(key => this.pendingRequests.has(key)))
-                    for (const key of requestKeys) this.rejectPendingMessage(key, new Error('Peer delivery deadline exceeded.'));
+                    this.rejectPendingMessage(requestKeys[0], new Error('Peer delivery deadline exceeded.'));
                 return;
             }
             sent = await this.transmit(data, Infinity, destinationUrls);
         } catch (error) {
-            for (const key of requestKeys) this.rejectPendingMessage(key, error);
+            this.rejectPendingMessage(requestKeys[0], error);
             return;
         }
         if (!requestKeys.some(key => this.pendingRequests.has(key))) return;
@@ -929,15 +929,19 @@ const CoCreateSocketClient = {
 
     rejectPendingMessage(stateKey, error) {
         const pending = this.pendingRequests.get(stateKey);
-        const handler = pending?.listener;
-        if (handler) this.off(stateKey, handler);
+        const stateKeys = pending?.stateKeys || [stateKey];
+        for (const key of stateKeys) this.clearRequestState(key);
+        pending?.reject?.(error);
+    },
+
+    clearRequestState(stateKey) {
+        const pending = this.pendingRequests.get(stateKey);
+        if (pending?.listener) this.off(stateKey, pending.listener);
         clearTimeout(pending?.timer);
-        const reject = pending?.reject;
         this.pendingRequests.delete(stateKey);
         this.pendingMessages.delete(stateKey);
         this.messageQueue.delete(stateKey);
         this.removeDeferred(stateKey);
-        reject?.(error);
     },
 
     addListener(UUID, stateKey, stateKeys, resolve, reject, timeoutMs = 0) {
@@ -945,21 +949,15 @@ const CoCreateSocketClient = {
             throw new Error(`A Socket request with UUID ${UUID} is already pending.`);
         let timer;
         const listener = data => {
-            for (const key of stateKeys) {
-                const pending = this.pendingRequests.get(key);
-                clearTimeout(pending?.timer);
-                if (key !== stateKey && pending?.listener) this.off(key, pending.listener);
-                this.pendingRequests.delete(key);
-                this.pendingMessages.delete(key);
-            }
+            for (const key of stateKeys) this.clearRequestState(key);
             resolve(data);
         };
-        this.pendingRequests.set(stateKey, { uuid: UUID, resolve, reject, listener, timer: null });
+        this.pendingRequests.set(stateKey, { stateKeys, resolve, reject, listener, timer: null });
         this.once(stateKey, listener);
         if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
             timer = setTimeout(() => {
                 const error = new Error(`Socket request ${UUID} timed out after ${timeoutMs} ms.`);
-                for (const key of stateKeys) this.rejectPendingMessage(key, error);
+                this.rejectPendingMessage(stateKey, error);
             }, timeoutMs);
             this.pendingRequests.get(stateKey).timer = timer;
         }
