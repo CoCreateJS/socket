@@ -668,19 +668,24 @@ export class SocketServer {
         return write;
     }
 
-    invalidateClientSession({ organizationId, clientId, userId, preserveSocketId, clearPreservedSocket = false } = {}) {
-        const sockets = this.organizations.get(organizationId)?.clients?.get(clientId);
-        for (const socket of [...(sockets?.values() || [])]) {
+    session({ organizationId, clientId, userId } = {}) {
+        if (!organizationId || (!clientId && !userId)) return 0;
+        const clients = this.organizations.get(organizationId)?.clients;
+        if (!clients) return 0;
+
+        const sockets = clientId
+            ? clients.get(clientId)?.values() || []
+            : [...clients.values()].flatMap(clientSockets => [...clientSockets.values()]);
+        let invalidated = 0;
+        for (const socket of sockets) {
             if (userId && socket.userId !== userId) continue;
-            if (socket.id === preserveSocketId) {
-                if (clearPreservedSocket) {
-                    socket.userId = socket.expires = null;
-                    socket.authenticated = false;
-                }
-                continue;
-            }
-            if (socket.userId) this.delete(socket.id);
+            if (socket.userId == null && socket.expires == null && socket.authenticated !== true) continue;
+            socket.userId = null;
+            socket.expires = null;
+            socket.authenticated = false;
+            invalidated++;
         }
+        return invalidated;
     }
 
     get(socketId) {

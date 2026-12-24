@@ -122,7 +122,7 @@ test('standalone authenticated socket expires without a user status update', asy
     assert.deepEqual(sent, []);
 });
 
-test('session invalidation retires matching client sockets and clears the preserved sign-out socket', () => {
+test('session invalidation clears matching client sockets without closing them', () => {
     const closed = [];
     const manager = Object.create(SocketServer.prototype);
     const current = { id: 'current', userId: 'user-key', expires: Date.now() + 10000, apiKey: 'transport-key' };
@@ -133,13 +133,46 @@ test('session invalidation retires matching client sockets and clears the preser
         organizations: new Map([['org-a', { clients: new Map([['client-a', clientSockets]]) }]]),
         delete(id) { closed.push(id); clientSockets.delete(id); }
     });
-    manager.invalidateClientSession({
-        organizationId: 'org-a', clientId: 'client-a', userId: 'user-key',
-        preserveSocketId: 'current', clearPreservedSocket: true
-    });
+    const invalidated = manager.session({ organizationId: 'org-a', clientId: 'client-a', userId: 'user-key' });
     assert.equal(current.userId, null);
     assert.equal(current.expires, null);
     assert.equal(current.apiKey, 'transport-key');
-    assert.deepEqual(closed, ['old']);
+    assert.equal(old.userId, null);
+    assert.equal(old.expires, null);
+    assert.equal(invalidated, 2);
+    assert.deepEqual(closed, []);
     assert.equal(clientSockets.has('other-user'), true);
+});
+
+test('session invalidation by client clears every session on that client only', () => {
+    const manager = Object.create(SocketServer.prototype);
+    const clientAUser = { userId: 'user-a', expires: 10, authenticated: true };
+    const clientAOtherUser = { userId: 'user-b', expires: 20, authenticated: true };
+    const clientBUser = { userId: 'user-a', expires: 30, authenticated: true };
+    const clients = new Map([
+        ['client-a', new Map([['socket-a1', clientAUser], ['socket-a2', clientAOtherUser]])],
+        ['client-b', new Map([['socket-b1', clientBUser]])]
+    ]);
+    manager.organizations = new Map([['org-a', { clients }]]);
+
+    assert.equal(manager.session({ organizationId: 'org-a', clientId: 'client-a' }), 2);
+    assert.equal(clientAUser.authenticated, false);
+    assert.equal(clientAOtherUser.userId, null);
+    assert.equal(clientBUser.userId, 'user-a');
+});
+
+test('session invalidation by user clears that user across clients only', () => {
+    const manager = Object.create(SocketServer.prototype);
+    const userAClientA = { userId: 'user-a', expires: 10, authenticated: true };
+    const userAClientB = { userId: 'user-a', expires: 20, authenticated: true };
+    const userBClientA = { userId: 'user-b', expires: 30, authenticated: true };
+    manager.organizations = new Map([['org-a', { clients: new Map([
+        ['client-a', new Map([['socket-a1', userAClientA], ['socket-a2', userBClientA]])],
+        ['client-b', new Map([['socket-b1', userAClientB]])]
+    ]) }]]);
+
+    assert.equal(manager.session({ organizationId: 'org-a', userId: 'user-a' }), 2);
+    assert.equal(userAClientA.authenticated, false);
+    assert.equal(userAClientB.userId, null);
+    assert.equal(userBClientA.userId, 'user-b');
 });
