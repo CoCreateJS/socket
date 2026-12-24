@@ -25,12 +25,23 @@
 import { ObjectId, uid, uuid, getLocation, on as sharedOn, once as sharedOnce, off as sharedOff, emit as sharedEmit } from "@cocreate/utils";
 import { encodeSegments, decode, decodeSegments } from "@cocreate/coson";
 import config from "@cocreate/config";
+import Authenticate from "@cocreate/authenticate/src/client.js";
 import { defaultSocketConfig, resolveSocketConfig } from "./core/config.js";
 import { createBackoff } from "./core/backoff.js";
 import { getSocketFrameSize, sendSocketSegments, receiveSocketSegment, releaseSocketSegments, clearSocketSegments } from "./core/transport.js";
 import { receiveMessage } from "./core/receive.js";
 
 const isBrowser = typeof window !== "undefined";
+
+function readCookie(name) {
+    if (typeof document === "undefined") return null;
+    const prefix = `${name}=`;
+    const cookie = document.cookie.split(";").map(value => value.trim())
+        .find(value => value.startsWith(prefix));
+    if (!cookie) return null;
+    try { return decodeURIComponent(cookie.slice(prefix.length)); }
+    catch { return null; }
+}
 
 function getBrowserLocation() {
     if (!isBrowser) return;
@@ -248,7 +259,9 @@ const CoCreateSocketClient = {
     async init() {
         this.socketConfig = await resolveSocketConfig(config, await config.get("organizationId"));
         this.clientId = await config.get("clientId");
-        this.userId = await config.get("userId");
+        const session = Authenticate.init();
+        this.userId = session.userId;
+        this.apiKey ||= isBrowser ? readCookie("apiKey") : null;
         this.clientInfo = await getLocation();
         if (!this.clientId || this.clientId === "undefined") {
             this.clientId = ObjectId().toString()
@@ -319,10 +332,8 @@ const CoCreateSocketClient = {
             this.set(placeholder);
 
             try {
-                let token = null;
-                if (isBrowser) {
-                    token = config.get("token");
-                }
+                const session = Authenticate.getSession();
+                const token = isBrowser ? session.token : null;
 
                 const socketId = uid(8);
 
@@ -352,7 +363,7 @@ const CoCreateSocketClient = {
                 socket.organizationId =
                     data.organizationId ||
                     (await this.organizationId());
-                socket.userId = data.userId || this.userId;
+                socket.userId = data.userId || session.userId || this.userId;
                 socket.host = data.host || this.host;
                 socket.key = url;
 
@@ -624,7 +635,10 @@ const CoCreateSocketClient = {
         if (!data.organizationId)
             data.organizationId = await this.organizationId();
 
-        if (!data.apiKey && this.apiKey) data.apiKey = this.apiKey;
+        if (!Object.hasOwn(data, "apiKey")) {
+            const apiKey = this.apiKey || (isBrowser ? readCookie("apiKey") : null);
+            if (apiKey) data.apiKey = apiKey;
+        }
 
         if (!data.userId && this.userId)
             data.userId = this.userId;
@@ -704,7 +718,7 @@ const CoCreateSocketClient = {
             delete data.status;
             let outgoing = data;
             const runtime = this.serverRuntime;
-            if (runtime?.apiKey && runtime.host && !data.apiKey && data.organizationId === runtime.organizationId) {
+            if (runtime?.apiKey && runtime.host && !Object.hasOwn(data, "apiKey") && data.organizationId === runtime.organizationId) {
                 const base = new URL(/^[a-z]+:\/\//i.test(runtime.host || '') ? runtime.host : `https://${runtime.host}`);
                 const target = new URL(socket.url);
                 if (target.protocol === 'wss:' && (target.hostname === base.hostname ||

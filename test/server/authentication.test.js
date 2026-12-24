@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
-import authenticate from '../../../authenticate/src/index.js';
+import authenticate from '../../../authenticate/src/server.js';
 import { SocketServer } from '../../src/server.js';
 
 function fixture(record) {
@@ -28,13 +28,13 @@ function fixture(record) {
     return { manager, events, dbRequests };
 }
 
-async function handshake(f, { userId = 'user-key', clientId = 'client-a', token = 'opaque-token', serverId } = {}) {
+async function handshake(f, { userId = 'user-key', clientId = 'client-a', token = 'opaque-token', serverId, headers = {} } = {}) {
     const query = new URLSearchParams({ socketId: 'socket-a', token,
         ...(clientId !== undefined ? { clientId } : {}),
         ...(userId !== undefined ? { userId } : {}), ...(serverId ? { serverId } : {}) });
     f.manager.upgrade({
         url: `/org-a?${query}`,
-        headers: { host: 'app.example.test' }
+        headers: { host: 'app.example.test', ...headers }
     }, {}, Buffer.alloc(0), 'wss');
     await f.manager.pendingHandshake;
     return f.manager.accepted;
@@ -55,16 +55,17 @@ test('successful WebSocket handshake passes token separately and trusts verified
     assert.equal(f.dbRequests[0].host, 'app.example.test');
 });
 
-test('standalone server token can establish an API key exchange without user identity or a client constraint', async () => {
+test('standalone server token ignores API-key metadata and keeps header API key as transport state', async () => {
     const expires = new Date(Date.now() + 60_000).toISOString();
-    const f = fixture([
-        { uuid: 'token-record', type: 'token', serverId: 'server-a', token: 'stored-hash', expires, apiKey: 'associated-key' },
-        { uuid: 'api-key-record', type: 'apiKey', status: 'active', apiKey: 'associated-key' }
-    ]);
-    const socket = await handshake(f, { userId: '', clientId: undefined, serverId: 'server-a' });
+    const f = fixture({ uuid: 'token-record', type: 'token', serverId: 'server-a', token: 'stored-hash', expires, apiKey: 'associated-key' });
+    const socket = await handshake(f, {
+        userId: '', clientId: undefined, serverId: 'server-a',
+        headers: { 'x-api-key': 'header-key', cookie: 'apiKey=cookie-key' }
+    });
     assert.equal(socket.userId, null);
-    assert.equal(socket.apiKey, 'associated-key');
+    assert.equal(socket.apiKey, 'header-key');
     assert.ok(f.dbRequests.some(request => request.filter?.query?.type === 'token' && request.filter.query.serverId === 'server-a'));
+    assert.equal(f.dbRequests.some(request => request.filter?.query?.type === 'apiKey'), false);
 });
 
 test('invalid and expired WebSocket sessions initialize anonymously without stale identity', async () => {
@@ -113,18 +114,18 @@ test('standalone authenticated socket expires without a user status update', asy
     });
     const socket = {
         id: 'socket-a', clientId: 'client-a', organizationId: 'org-a', host: 'app.example.test',
-        userId: null, apiKey: 'associated-key', authenticated: true, expires: Date.now() - 1
+        userId: null, apiKey: 'transport-key', authenticated: true, expires: Date.now() - 1
     };
     await manager.Message(socket, { execute: 'db.object.read' });
     assert.equal(socket.authenticated, false);
-    assert.equal(socket.apiKey, null);
+    assert.equal(socket.apiKey, 'transport-key');
     assert.deepEqual(sent, []);
 });
 
 test('session invalidation retires matching client sockets and clears the preserved sign-out socket', () => {
     const closed = [];
     const manager = Object.create(SocketServer.prototype);
-    const current = { id: 'current', userId: 'user-key', expires: Date.now() + 10000 };
+    const current = { id: 'current', userId: 'user-key', expires: Date.now() + 10000, apiKey: 'transport-key' };
     const old = { id: 'old', userId: 'user-key', expires: Date.now() + 10000 };
     const anotherUser = { id: 'other-user', userId: 'other', expires: Date.now() + 10000 };
     const clientSockets = new Map([[current.id, current], [old.id, old], [anotherUser.id, anotherUser]]);
@@ -138,6 +139,7 @@ test('session invalidation retires matching client sockets and clears the preser
     });
     assert.equal(current.userId, null);
     assert.equal(current.expires, null);
+    assert.equal(current.apiKey, 'transport-key');
     assert.deepEqual(closed, ['old']);
     assert.equal(clientSockets.has('other-user'), true);
 });

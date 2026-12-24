@@ -359,7 +359,8 @@ export class SocketServer {
                 // protocol options as a fallback for non-cookie socket clients.
                 options.userId = cookies.userId || options.userId;
                 options.clientId = cookies.clientId || options.clientId;
-                options.token = cookies.token || options.token;
+                const bearer = request.headers.authorization?.match(/^Bearer\s+(\S+)$/i)?.[1];
+                options.token = cookies.token || bearer || options.token;
 
                 socket.organizationId = organizationId;
                 socket.id = options.socketId || uuid();
@@ -367,6 +368,11 @@ export class SocketServer {
                 socket.clientInfo = options.clientInfo;
                 socket.pathname = request.url;
                 socket.origin = request.headers.origin;
+                // API keys are transport credentials, separate from the session Authenticate validates.
+                const headerApiKey = request.headers['x-api-key'];
+                socket.apiKey = typeof headerApiKey === 'string' && headerApiKey.trim()
+                    ? headerApiKey.trim()
+                    : cookies.apiKey || null;
                 const transportHost = request.headers.host;
                 const internalEndpoint = options.clientInfo?.type === 'server' ||
                     /^localhost(?::|$)/i.test(transportHost || '');
@@ -400,6 +406,7 @@ export class SocketServer {
                             socketId: socket.id
                         };
                         delete payload.token;
+                        delete payload.apiKey;
                         await authService.execute(payload, options.token, socket);
                         const userStatus = {
                             socket,
@@ -415,8 +422,6 @@ export class SocketServer {
                             userStatus.userStatus = "on";
                             self.server.emit("notification.user", socket);
                         }
-                        socket.apiKey = payload.apiKey ?? null;
-
                         self.server.emit("userStatus", userStatus);
 
                         self.onWebSocket(socket);
@@ -485,8 +490,7 @@ export class SocketServer {
             clientId: socket.clientId,
             clusterId: this.server.clusterId,
             serverId: this.server.id,
-            workerId: this.server.workerId,
-            ...(socket.apiKey ? { apiKey: socket.apiKey } : {})
+            workerId: this.server.workerId
         }, { operators: false, index: false }));
     }
 
@@ -672,7 +676,6 @@ export class SocketServer {
                 if (clearPreservedSocket) {
                     socket.userId = socket.expires = null;
                     socket.authenticated = false;
-                    socket.apiKey = null;
                 }
                 continue;
             }
@@ -1081,27 +1084,27 @@ export class SocketServer {
                     organizationId
                 });
                 socket.userId = socket.expires = null;
-                socket.apiKey = null;
                 socket.authenticated = false;
                 return;
             }
 
             const authorizeService = this.authorize;
             if (authorizeService) {
-                if (!data.apiKey && socket.apiKey) data.apiKey = socket.apiKey;
+                if (!Object.hasOwn(data, 'apiKey') && socket.apiKey) data.apiKey = socket.apiKey;
                 const authorized = await authorizeService.request(data);
                 if (!authorized) {
                     data.error = "authorization failed";
                     return socket.send(encode({
-                    execute: data.execute,
-                    uuid: data.uuid,
-                    error: data.error,
-                    ...(data.organizationBalance === false ? { organizationBalance: false } : {}),
-                    response: true,
-                    success: false
-                }, { operators: false, index: false }));
+                        execute: data.execute,
+                        uuid: data.uuid,
+                        error: data.error,
+                        ...(data.organizationBalance === false ? { organizationBalance: false } : {}),
+                        response: true,
+                        success: false
+                    }, { operators: false, index: false }));
                 }
             } // End of Authorization Block
+            delete data.apiKey;
 
             const peerRequestKey = isServerPeer && data.response !== true && data.uuid
                 ? `${socket.clientInfo?.serverId || socket.clientId}:${data.uuid}`
