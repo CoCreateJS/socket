@@ -509,16 +509,26 @@ const CoCreateSocketClient = {
 
         // Distribution to other browser contexts is independent of local processing.
         // Ignore unsolicited responses, but allow correlated updates to reach other tabs.
+        const stateKey = typeof message.uuid === 'string'
+            ? requestStateKey(socket.key || socket.url, message.uuid)
+            : null;
+        const pending = stateKey ? this.pendingRequests.get(stateKey) : null;
         if (message.broadcastClient && isBrowser &&
-            (message.response !== true || this.pendingRequests.has(message.uuid))) {
+            (message.response !== true || pending)) {
             await this.broadcastLocalMessage(message).catch(error => {
                 console.error("Failed to broadcast local socket message", error);
             });
         }
 
+        const pendingRequests = new Map();
+        if (pending) pendingRequests.set(message.uuid, pending);
         await receiveMessage(message, {
-            pendingRequests: this.pendingRequests,
-            emit: (event, payload) => this.emit(event, payload),
+            pendingRequests,
+            emit: (event, payload) => {
+                if (event === message.uuid && pending)
+                    this.emit(stateKey, payload);
+                this.emit(event, payload);
+            },
             onCorrelated: uuid => {
                 if (this.deferActive) this.resumeDeferred(uuid);
             },
@@ -872,7 +882,7 @@ const CoCreateSocketClient = {
     rejectPendingMessage(stateKey, error) {
         const pending = this.pendingRequests.get(stateKey);
         const handler = pending?.listener;
-        if (handler) this.off(pending.uuid, handler);
+        if (handler) this.off(stateKey, handler);
         clearTimeout(pending?.timer);
         const reject = pending?.reject;
         this.pendingRequests.delete(stateKey);
@@ -887,13 +897,17 @@ const CoCreateSocketClient = {
             throw new Error(`A Socket request with UUID ${UUID} is already pending.`);
         let timer;
         const listener = data => {
-            clearTimeout(timer);
-            this.pendingRequests.delete(stateKey);
-            this.pendingMessages.delete(stateKey);
+            for (const key of stateKeys) {
+                const pending = this.pendingRequests.get(key);
+                clearTimeout(pending?.timer);
+                if (key !== stateKey && pending?.listener) this.off(key, pending.listener);
+                this.pendingRequests.delete(key);
+                this.pendingMessages.delete(key);
+            }
             resolve(data);
         };
         this.pendingRequests.set(stateKey, { uuid: UUID, resolve, reject, listener, timer: null });
-        this.once(UUID, listener);
+        this.once(stateKey, listener);
         if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
             timer = setTimeout(() => {
                 const error = new Error(`Socket request ${UUID} timed out after ${timeoutMs} ms.`);
