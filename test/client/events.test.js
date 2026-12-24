@@ -5,20 +5,23 @@ import { on, off } from "@cocreate/utils";
 import { decodeSegments } from "@cocreate/coson";
 import { receiveSocketSegment, releaseSocketSegments } from "../../src/core/transport.js";
 
+const requestStateKey = (destination, uuid) => JSON.stringify([destination, uuid]);
+
 test("shared UUID listeners correlate concurrent responses and clean themselves up", async () => {
     const ids = ["socket-response-a", "socket-response-b"];
-    const pending = ids.map(id => new Promise((resolve, reject) =>
-        SocketClient.addListener(id, resolve, reject)));
+    const keys = ids.map((id, index) => requestStateKey(`ws://socket-response-${index}`, id));
+    const pending = ids.map((id, index) => new Promise((resolve, reject) =>
+        SocketClient.addListener(id, keys[index], [keys[index]], resolve, reject)));
 
-    SocketClient.emit(ids[1], { uuid: ids[1], value: "second" });
-    SocketClient.emit(ids[0], { uuid: ids[0], value: "first" });
+    SocketClient.emit(keys[1], { uuid: ids[1], value: "second" });
+    SocketClient.emit(keys[0], { uuid: ids[0], value: "first" });
 
     assert.deepEqual(await Promise.all(pending), [
         { uuid: ids[0], value: "first" },
         { uuid: ids[1], value: "second" }
     ]);
-    for (const id of ids) {
-        assert.equal(SocketClient.pendingRequests.has(id), false);
+    for (const key of keys) {
+        assert.equal(SocketClient.pendingRequests.has(key), false);
     }
 });
 
@@ -27,6 +30,8 @@ test("client responses correlate before module execution or path publication", a
     let executions = 0;
     let publications = 0;
     const id = "client-correlated-response";
+    const destination = "ws://client-correlated-response/org";
+    const key = requestStateKey(destination, id);
     const published = () => { publications++; };
     globalThis.CoCreate = { db: { execute: async () => { executions++; } } };
     SocketClient.on("db.object.read", published);
@@ -35,9 +40,10 @@ test("client responses correlate before module execution or path publication", a
         if (previous === undefined) delete globalThis.CoCreate;
         else globalThis.CoCreate = previous;
     });
-    const pending = new Promise((resolve, reject) => SocketClient.addListener(id, resolve, reject));
+    const pending = new Promise((resolve, reject) =>
+        SocketClient.addListener(id, key, [key], resolve, reject));
 
-    await SocketClient.Message({}, {
+    await SocketClient.Message({ key: destination, url: destination }, {
         execute: "db.object.read", uuid: id, response: true,
         clientId: "server", frameId: "server-frame"
     });
@@ -152,16 +158,20 @@ test("server-initiated client requests return module results on the originating 
 
 test("failed pending requests remove their shared one-time UUID listener", async () => {
     const id = "socket-response-failed";
-    const pending = new Promise((resolve, reject) => SocketClient.addListener(id, resolve, reject));
+    const key = requestStateKey("ws://socket-response-failed/org", id);
+    const pending = new Promise((resolve, reject) =>
+        SocketClient.addListener(id, key, [key], resolve, reject));
     const failure = new Error("connection closed");
-    SocketClient.rejectPendingMessage(id, failure);
+    SocketClient.rejectPendingMessage(key, failure);
 
     await assert.rejects(pending, failure);
-    assert.equal(SocketClient.pendingRequests.has(id), false);
+    assert.equal(SocketClient.pendingRequests.has(key), false);
 });
 
 test("client send timeouts clear request and deferred state", async () => {
     const id = "socket-response-timeout";
+    const organizationId = "timeout-org";
+    const key = requestStateKey(`ws://127.0.0.1:9999/${organizationId}`, id);
     const transmit = SocketClient.transmit;
     SocketClient.transmit = async () => true;
     try {
@@ -169,14 +179,15 @@ test("client send timeouts clear request and deferred state", async () => {
             SocketClient.send({
                 execute: "example.timeout",
                 uuid: id,
-                organizationId: "timeout-org"
+                organizationId,
+                host: "127.0.0.1:9999"
             }, { timeoutMs: 5 }),
             /timed out/
         );
-        assert.equal(SocketClient.pendingRequests.has(id), false);
-        assert.equal(SocketClient.pendingMessages.has(id), false);
-        assert.equal(SocketClient.messageQueue.has(id), false);
-        assert.equal(SocketClient.deferredMessages.has(id), false);
+        assert.equal(SocketClient.pendingRequests.has(key), false);
+        assert.equal(SocketClient.pendingMessages.has(key), false);
+        assert.equal(SocketClient.messageQueue.has(key), false);
+        assert.equal(SocketClient.deferredMessages.has(key), false);
     } finally {
         SocketClient.transmit = transmit;
     }
@@ -184,6 +195,8 @@ test("client send timeouts clear request and deferred state", async () => {
 
 test("client timeout does not requeue a transmission that completes late", async () => {
     const id = "socket-response-late-transmit";
+    const organizationId = "timeout-org";
+    const key = requestStateKey(`ws://127.0.0.1:9999/${organizationId}`, id);
     const transmit = SocketClient.transmit;
     SocketClient.transmit = () => new Promise(resolve => setTimeout(() => resolve(false), 20));
     try {
@@ -191,14 +204,15 @@ test("client timeout does not requeue a transmission that completes late", async
             SocketClient.send({
                 execute: "example.timeout",
                 uuid: id,
-                organizationId: "timeout-org"
+                organizationId,
+                host: "127.0.0.1:9999"
             }, { timeoutMs: 5 }),
             /timed out/
         );
         await new Promise(resolve => setTimeout(resolve, 25));
-        assert.equal(SocketClient.pendingRequests.has(id), false);
-        assert.equal(SocketClient.messageQueue.has(id), false);
-        assert.equal(SocketClient.pendingMessages.has(id), false);
+        assert.equal(SocketClient.pendingRequests.has(key), false);
+        assert.equal(SocketClient.messageQueue.has(key), false);
+        assert.equal(SocketClient.pendingMessages.has(key), false);
     } finally {
         SocketClient.transmit = transmit;
     }

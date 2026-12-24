@@ -6,6 +6,57 @@ import { encodeSegments, decodeSegments } from '@cocreate/coson';
 import { receiveSocketSegment, releaseSocketSegments, sendSocketSegments } from '../../src/core/transport.js';
 
 const sendEncoded = (socket, value, options) => sendSocketSegments(socket, encodeSegments(value, options));
+const requestStateKey = (url, uuid) => JSON.stringify([url, uuid]);
+const waitFor = async (predicate, timeout = 1000) => {
+    const start = Date.now();
+    while (!predicate()) {
+        if (Date.now() - start > timeout) throw new Error('condition timed out');
+        await new Promise(resolve => setTimeout(resolve, 2));
+    }
+};
+
+async function createDestination(t, organizationId, name, responseDelay = 0) {
+    const server = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+    await new Promise(resolve => server.once('listening', resolve));
+    const host = `ws://127.0.0.1:${server.address().port}`;
+    const requests = [];
+    server.on('connection', socket => {
+        const receiver = {};
+        sendEncoded(socket, { execute: 'connect', connectedKey: `/${organizationId}` }, { operators: false });
+        socket.on('message', async (frame, isBinary) => {
+            const complete = receiveSocketSegment(receiver, frame, isBinary);
+            if (!complete) return;
+            const request = decodeSegments(complete, { operators: false });
+            releaseSocketSegments(receiver, complete);
+            requests.push(request);
+            await new Promise(resolve => setTimeout(resolve, responseDelay));
+            await sendEncoded(socket, {
+                ...request, destination: name, response: true, broadcastSender: false
+            }, { operators: false });
+        });
+    });
+    t.after(async () => {
+        const url = `${host}/${organizationId}`;
+        const clientSocket = SocketClient.get(url);
+        if (clientSocket) {
+            clientSocket.onclose = null;
+            clientSocket.onerror = null;
+            clientSocket.terminate();
+            SocketClient.delete(url);
+        }
+        for (const socket of server.clients) socket.terminate();
+        await new Promise(resolve => server.close(resolve));
+    });
+    return { host, name, requests, url: `${host}/${organizationId}` };
+}
+
+function assertRequestStateCleared(url, uuid) {
+    const key = requestStateKey(url, uuid);
+    assert.equal(SocketClient.pendingRequests.has(key), false);
+    assert.equal(SocketClient.pendingMessages.has(key), false);
+    assert.equal(SocketClient.messageQueue.has(key), false);
+    assert.equal(SocketClient.deferredMessages.has(key), false);
+}
 
 test('client indexes the same socket by URL and ID and deletes both references', () => {
     const socket = {
@@ -90,6 +141,94 @@ for (const denied of [false, true]) {
         assert.equal(SocketClient.get(socket.id), socket);
     });
 }
+
+test('same UUID requests remain independent across destinations and duplicate same-destination requests are rejected', { timeout: 5000 }, async t => {
+    await SocketClient.init();
+    const previousClientInfo = SocketClient.clientInfo;
+    const previousFlags = [SocketClient.serverOrganization, SocketClient.serverStorage, SocketClient.organizationBalance];
+    SocketClient.clientInfo = { type: 'browser' };
+    SocketClient.serverOrganization = SocketClient.serverStorage = SocketClient.organizationBalance = true;
+    t.after(() => {
+        SocketClient.clientInfo = previousClientInfo;
+        [SocketClient.serverOrganization, SocketClient.serverStorage, SocketClient.organizationBalance] = previousFlags;
+    });
+
+    const organizationId = `socket-scoped-${Date.now()}`;
+    const slow = await createDestination(t, organizationId, 'slow', 70);
+    const fast = await createDestination(t, organizationId, 'fast', 10);
+    const uuid = `shared-${Date.now()}`;
+    const publicResponses = [];
+    const listener = message => publicResponses.push(message.destination);
+    SocketClient.on(uuid, listener);
+    t.after(() => SocketClient.off(uuid, listener));
+
+    const slowPending = SocketClient.send({
+        execute: 'echo.request', host: slow.host, organizationId, balancer: 'mesh', uuid
+    }, { timeoutMs: 1000 });
+    await waitFor(() => slow.requests.length === 1);
+    await assert.rejects(SocketClient.send({
+        execute: 'echo.request', host: slow.host, organizationId, balancer: 'mesh', uuid
+    }, { timeoutMs: 1000 }), /already pending/);
+
+    const fastPending = SocketClient.send({
+        execute: 'echo.request', host: fast.host, organizationId, balancer: 'mesh', uuid
+    }, { timeoutMs: 1000 });
+    const [slowResponse, fastResponse] = await Promise.all([slowPending, fastPending]);
+    await waitFor(() => publicResponses.length === 2);
+
+    assert.equal(slowResponse.uuid, uuid);
+    assert.equal(fastResponse.uuid, uuid);
+    assert.equal(slowResponse.destination, 'slow');
+    assert.equal(fastResponse.destination, 'fast');
+    assert.deepEqual(publicResponses, ['fast', 'slow']);
+    assert.equal(slow.requests.length, 1);
+    assert.equal(fast.requests.length, 1);
+    assert.equal(slow.requests[0].uuid, uuid);
+    assert.equal(fast.requests[0].uuid, uuid);
+    assertRequestStateCleared(slow.url, uuid);
+    assertRequestStateCleared(fast.url, uuid);
+});
+
+test('multi-destination send resolves on first response, clears all state, and ignores late responses', { timeout: 5000 }, async t => {
+    await SocketClient.init();
+    const previousClientInfo = SocketClient.clientInfo;
+    const previousFlags = [SocketClient.serverOrganization, SocketClient.serverStorage, SocketClient.organizationBalance];
+    SocketClient.clientInfo = { type: 'browser' };
+    SocketClient.serverOrganization = SocketClient.serverStorage = SocketClient.organizationBalance = true;
+    t.after(() => {
+        SocketClient.clientInfo = previousClientInfo;
+        [SocketClient.serverOrganization, SocketClient.serverStorage, SocketClient.organizationBalance] = previousFlags;
+    });
+
+    const organizationId = `socket-fanout-${Date.now()}`;
+    const first = await createDestination(t, organizationId, 'first', 10);
+    const late = await createDestination(t, organizationId, 'late', 100);
+    const uuid = `fanout-${Date.now()}`;
+    const publicResponses = [];
+    const listener = message => publicResponses.push(message.destination);
+    SocketClient.on(uuid, listener);
+    t.after(() => SocketClient.off(uuid, listener));
+
+    const response = await SocketClient.send({
+        execute: 'echo.fanout',
+        host: `${first.host},${late.host}`,
+        organizationId,
+        balancer: 'mesh',
+        uuid
+    }, { timeoutMs: 1000 });
+
+    assert.equal(response.uuid, uuid);
+    assert.equal(response.destination, 'first');
+    assert.equal(first.requests.length, 1);
+    assert.equal(late.requests.length, 1);
+    assertRequestStateCleared(first.url, uuid);
+    assertRequestStateCleared(late.url, uuid);
+
+    await new Promise(resolve => setTimeout(resolve, 130));
+    assert.deepEqual(publicResponses, ['first']);
+    assertRequestStateCleared(first.url, uuid);
+    assertRequestStateCleared(late.url, uuid);
+});
 
 test('client holds all app messages, retries one deferred request, then drains on recovery', { timeout: 5000 }, async t => {
     await SocketClient.init();

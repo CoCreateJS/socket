@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { SocketClient } from '../../src/client.js';
 
+const requestStateKey = (destination, uuid) => JSON.stringify([destination, uuid]);
+
 test('expired peer delivery does not look up or create another socket', async () => {
     const original = SocketClient.getSockets;
     let lookups = 0;
@@ -26,7 +28,10 @@ test('peer delivery retries unavailable sockets within its deadline and ordinary
     };
     let lookups = 0;
     let writes = 0;
-    const socket = { id: 'retry-peer', url: 'ws://retry-peer', readyState: 1, connected: true,
+    const organizationId = 'retry-org';
+    const host = 'ws://retry-peer';
+    const destination = `${host}/${organizationId}`;
+    const socket = { id: 'retry-peer', url: destination, key: destination, readyState: 1, connected: true,
         sendEnvelope: async payload => {
             writes++;
             await SocketClient.Message(socket, { ...payload, response: true, broadcastSender: false });
@@ -35,10 +40,10 @@ test('peer delivery retries unavailable sockets within its deadline and ordinary
     SocketClient.clientInfo = { type: 'server' };
     SocketClient.socketConfig = { retry: { delay: 5, maxDelay: 10, multiplier: 2, timeout: 250, jitter: 0 } };
     SocketClient.serverOrganization = SocketClient.serverStorage = SocketClient.organizationBalance = true;
-    SocketClient.organizationId = async () => 'retry-org';
+    SocketClient.organizationId = async () => organizationId;
     SocketClient.getSockets = async () => ++lookups < 3 ? [] : [socket];
     try {
-        const response = await SocketClient.send({ execute: 'db.object.read', organizationId: 'retry-org' });
+        const response = await SocketClient.send({ execute: 'db.object.read', organizationId, host });
         assert.equal(response.response, true);
         assert.equal(lookups, 3);
         assert.equal(writes, 1);
@@ -46,12 +51,14 @@ test('peer delivery retries unavailable sockets within its deadline and ordinary
         SocketClient.clientInfo = { type: 'browser' };
         lookups = 0;
         SocketClient.getSockets = async () => { lookups++; return []; };
-        const pending = SocketClient.send({ execute: 'db.object.read', organizationId: 'retry-org' });
+        const uuid = 'queued-retry-request';
+        const key = requestStateKey(destination, uuid);
+        const pending = SocketClient.send({ execute: 'db.object.read', organizationId, host, uuid });
         await new Promise(resolve => setTimeout(resolve, 15));
-        const [uuid] = SocketClient.pendingRequests.keys();
         assert.equal(lookups, 1);
-        assert.ok(SocketClient.messageQueue.has(uuid));
-        SocketClient.rejectPendingMessage(uuid, new Error('test cleanup'));
+        assert.ok(SocketClient.pendingRequests.has(key));
+        assert.ok(SocketClient.messageQueue.has(key));
+        SocketClient.rejectPendingMessage(key, new Error('test cleanup'));
         await assert.rejects(pending, /test cleanup/);
     } finally {
         SocketClient.getSockets = original.getSockets;
