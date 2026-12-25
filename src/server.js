@@ -256,7 +256,7 @@ export class SocketServer {
         const base = Number(this.server.config?.get?.('ports.workerBase') ??
             this.server.config?.get?.('ports')?.workerBase ?? 8000);
         const workerId = this.server.workerId ?? 0;
-        const workerHttpsPort = this.server.workerHttpsPort ?? base + Math.max(0, Number(workerId) - 1);
+        const workerHttpsPort = this.server.workerHttpsPort ?? base + Math.max(0, Number(workerId));
         this.client.clientInfo = {
             ...this.client.clientInfo,
             type: 'server',

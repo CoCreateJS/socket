@@ -394,6 +394,24 @@ test('same-server destinations use localhost and active local sockets are delive
     assert.equal(f.outbound.host, 'wss://localhost:8002');
 });
 
+test('worker presence fallback maps worker IDs directly from workerBase', () => {
+    const f = fixture();
+    const presence = [];
+    Object.assign(f.manager, {
+        client: { clientId: 'server-a', clientInfo: {} },
+        saveClientPresence: (socket, active, firstSocket) => presence.push({ socket, active, firstSocket })
+    });
+    Object.assign(f.manager.server, {
+        config: { get: key => key === 'ports.workerBase' ? 8000 : undefined },
+        id: 'server-a', workerId: 2, host: 'example.test'
+    });
+
+    f.manager.setWorkerPresence('org', true);
+
+    assert.equal(f.manager.client.clientInfo.workerHttpsPort, 8002);
+    assert.equal(presence[0].socket.socketUrl, 'https://example.test:8002/org');
+});
+
 test('remote Socket Client responses complete the original Socket Server request', async () => {
     const f = fixture();
     Object.assign(f.manager, { serverId: 'origin-server', workerId: 1, pendingRequests: new Map(), client: {
