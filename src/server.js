@@ -408,21 +408,10 @@ export class SocketServer {
                         delete payload.token;
                         delete payload.apiKey;
                         await authService.execute(payload, options.token, socket);
-                        const userStatus = {
-                            socket,
-                            execute: "userStatus",
-                            host: socket.host,
-                            clientId: socket.clientId,
-                            userStatus: "off",
-                            organizationId
-                        };
                         if (payload.userId) {
                             options.userId = payload.userId;
-                            userStatus.userId = payload.userId;
-                            userStatus.userStatus = "on";
                             self.server.emit("notification.user", socket);
                         }
-                        self.server.emit("userStatus", userStatus);
 
                         self.onWebSocket(socket);
                     } else self.onWebSocket(socket);
@@ -553,15 +542,6 @@ export class SocketServer {
         }
 
         if (socket.userId) {
-            this.server.emit("userStatus", {
-                socket,
-                host: socket.host,
-                userId: socket.userId,
-                clientId: socket.clientId,
-                userStatus: "on",
-                organizationId
-            });
-
             let userSession = this.users.get(socket.userId);
 
             if (!userSession) {
@@ -668,19 +648,71 @@ export class SocketServer {
         return write;
     }
 
-    invalidateClientSession({ organizationId, clientId, userId, preserveSocketId, clearPreservedSocket = false } = {}) {
-        const sockets = this.organizations.get(organizationId)?.clients?.get(clientId);
-        for (const socket of [...(sockets?.values() || [])]) {
-            if (userId && socket.userId !== userId) continue;
-            if (socket.id === preserveSocketId) {
-                if (clearPreservedSocket) {
-                    socket.userId = socket.expires = null;
-                    socket.authenticated = false;
-                }
-                continue;
-            }
-            if (socket.userId) this.delete(socket.id);
+    async session({ organizationId, host, clientId, userId, session } = {}) {
+        const scope = session?.scope;
+        if (!organizationId || session?.status !== false || !["client", "user"].includes(scope)) {
+            throw new TypeError("Session requires organizationId, scope, and status false");
         }
+        if (scope === "client" ? !clientId : !userId) {
+            throw new TypeError(`Session scope ${scope} requires ${scope === "client" ? "clientId" : "userId"}`);
+        }
+
+        const organization = this.organizations.get(organizationId);
+        const clients = organization?.clients;
+        const targetHost = host || organization?.host || this.server?.host;
+        if (userId) {
+            if (typeof this.authenticate?.execute !== "function") {
+                throw new Error("Authenticate is required to remove a stored session");
+            }
+            await this.authenticate.execute({
+                organizationId,
+                host: targetHost,
+                clientId,
+                userId,
+                session: { scope, status: false }
+            });
+        }
+        if (!clients) return { success: true, invalidated: 0 };
+        const targets = scope === "client"
+            ? [clientId]
+            : [...clients].filter(([, sockets]) =>
+                [...sockets.values()].some(socket => socket.userId === userId)
+            ).map(([targetClientId]) => targetClientId);
+
+        let invalidated = 0;
+        for (const targetClientId of targets) {
+            const sockets = clients.get(targetClientId);
+            if (!sockets) continue;
+            const matched = [...sockets.values()].filter(socket =>
+                (scope !== "user" || socket.userId === userId) &&
+                (scope !== "client" || !userId || socket.userId === userId) &&
+                (socket.userId != null || socket.expires != null || socket.authenticated === true)
+            );
+            if (!matched.length) continue;
+
+            const targetUserId = userId ?? matched.find(socket => socket.userId)?.userId ?? null;
+            for (const socket of matched) {
+                const userSession = socket.userId && this.users?.get(socket.userId);
+                userSession?.sockets.delete(socket.id);
+                if (userSession && userSession.sockets.size === 0) {
+                    clearTimeout(userSession.debounce);
+                    this.users?.delete(socket.userId);
+                }
+                socket.userId = null;
+                socket.expires = null;
+                socket.authenticated = false;
+                invalidated++;
+            }
+
+            await this.server?.send?.({
+                execute: "session",
+                organizationId,
+                clientId: targetClientId,
+                userId: targetUserId,
+                session: { scope, status: false }
+            });
+        }
+        return { success: true, invalidated };
     }
 
     get(socketId) {
@@ -758,14 +790,6 @@ export class SocketServer {
                     clearTimeout(userSession.debounce);
                     if (!this.closing) userSession.debounce = setTimeout(() => {
                         this.users.delete(socket.userId);
-                        this.server.emit("userStatus", {
-                            socket,
-                            userId: socket.userId,
-                            host: socket.host,
-                            clientId: socket.clientId,
-                            userStatus: "off",
-                            organizationId
-                        });
                     }, 10000);
                 }
             }
@@ -1074,17 +1098,12 @@ export class SocketServer {
             }
 
             if (socket.authenticated && socket.expires && Date.now() >= socket.expires) {
-                if (socket.userId) await this.server.send({
-                    execute: "updateUserStatus",
-                    userId: socket.userId,
-                    host: socket.host,
-                    clientId: data.clientId,
-                    userStatus: "off",
-                    socketId: data.socketId,
-                    organizationId
+                await this.session({
+                    organizationId,
+                    clientId: socket.clientId,
+                    userId: socket.userId || undefined,
+                    session: { scope: "client", status: false }
                 });
-                socket.userId = socket.expires = null;
-                socket.authenticated = false;
                 return;
             }
 
@@ -1153,6 +1172,7 @@ export class SocketServer {
                     emit: (event, payload) => this.emit(event, payload),
                     respondOnUUID: true,
                     execute: async (moduleName, payload) => {
+                        if (payload.execute === "session") return this.session(payload);
                         const module = this.server[moduleName];
                         if (typeof module?.execute === "function")
                             return module.execute(payload);

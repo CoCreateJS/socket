@@ -25,6 +25,42 @@ test("shared UUID listeners correlate concurrent responses and clean themselves 
     }
 });
 
+test("session expiry updates Socket Client state and emits the session payload", async t => {
+    const previous = {
+        clientId: SocketClient.clientId,
+        frameId: SocketClient.frameId,
+        userId: SocketClient.userId,
+        session: SocketClient.session
+    };
+    const received = [];
+    const listener = payload => received.push(payload);
+    SocketClient.clientId = "client-session-expiry";
+    SocketClient.frameId = "frame-session-expiry";
+    SocketClient.userId = "user-session-expiry";
+    SocketClient.on("session", listener);
+    t.after(() => {
+        SocketClient.off("session", listener);
+        Object.assign(SocketClient, previous);
+    });
+
+    const message = {
+        execute: "session",
+        organizationId: "org-session-expiry",
+        clientId: "client-session-expiry",
+        userId: "user-session-expiry",
+        session: { scope: "client", status: false }
+    };
+    const socket = {
+        receiveEnvelope: () => ({ value: message }),
+        releaseEnvelope() {}
+    };
+    await SocketClient.onMessage(socket, "frame", {});
+
+    assert.equal(SocketClient.userId, null);
+    assert.deepEqual(SocketClient.session, message.session);
+    assert.deepEqual(received, [message]);
+});
+
 test("client responses correlate before module execution or path publication", async t => {
     const previous = globalThis.CoCreate;
     let executions = 0;

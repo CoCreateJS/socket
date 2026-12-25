@@ -70,7 +70,7 @@ async function getWebSocketClass() {
     return webSocketClass;
 }
 
-const socketProtocolExecutes = new Set(["connect", "disconnect", "defer", "heartbeat", "ping", "pong", "Access Denied"]);
+const socketProtocolExecutes = new Set(["connect", "disconnect", "session", "defer", "heartbeat", "ping", "pong", "Access Denied"]);
 const reconnectBackoffs = new WeakMap();
 const reconnectSchedules = new WeakMap();
 
@@ -354,7 +354,7 @@ const CoCreateSocketClient = {
                     socketId,
                     clientId: this.clientId,
                     clientInfo: this.clientInfo,
-                    userId: data.userId || this.userId,
+                    userId: data.userId || session.userId || this.userId,
                     token: token || ""
                 };
 
@@ -469,6 +469,13 @@ const CoCreateSocketClient = {
             } else if (message.execute === "disconnect") {
                 this.notifyDisconnect(socket, message);
                 return;
+            }
+            if (message.execute === "session" && message.session?.status === false) {
+                this.session = message.session;
+                if ((message.session.scope === "client" && message.clientId === this.clientId) ||
+                    (message.session.scope === "user" && message.userId === this.userId)) {
+                    this.userId = null;
+                }
             }
             if (message.error) {
                 console.error(message.execute, message.error);
