@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { SocketServer } from '../../src/server.js';
-import { encodeSegments, decodeSegments } from '@cocreate/coson';
-import { receiveSocketSegment, releaseSocketSegments, sendSocketSegments } from '../../src/core/transport.js';
+import { decode, encodeSegments } from '@cocreate/coson';
+import { sendSocketSegments } from '../../src/core/transport.js';
 
 test('server defers app messages at the configured memory threshold and resumes below off', async () => {
     const processed = [];
@@ -14,7 +14,6 @@ test('server defers app messages at the configured memory threshold and resumes 
         Message: async (_socket, data) => processed.push(data)
     });
     const responses = [];
-    const responseReceiver = {};
     const socket = {
         readyState: 1,
         organizationId: 'org',
@@ -36,14 +35,8 @@ test('server defers app messages at the configured memory threshold and resumes 
     manager.updateDeferState({ memory: { min: 84, max: 86 } });
     await sendRequest('deferred-request');
     assert.equal(processed.length, 0);
-    let response;
-    for (const frame of responses) {
-        const complete = receiveSocketSegment(responseReceiver, frame, typeof frame !== 'string');
-        if (complete) {
-            response = decodeSegments(complete, { operators: false });
-            releaseSocketSegments(responseReceiver, complete);
-        }
-    }
+    assert.equal(responses.length, 1);
+    const response = decode(responses[0], { operators: false });
     assert.equal(response.execute, 'defer');
     assert.equal(response.duration, 3000);
     assert.equal(response.uuid, 'deferred-request');

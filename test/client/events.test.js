@@ -177,6 +177,7 @@ test("server-initiated client requests return module results on the originating 
 
     await SocketClient.Message(socket, {
         execute: "browser.query",
+        request: true,
         uuid: "server-request-1",
         clientId: "server",
         frameId: "server-frame"

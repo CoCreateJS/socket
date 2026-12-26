@@ -5,103 +5,148 @@ import { SocketClient } from "../../src/client.js";
 import { decodeSegments } from "@cocreate/coson";
 import { receiveSocketSegment, releaseSocketSegments } from "../../src/core/transport.js";
 
-function serverFixture() {
+function serverFixture(timeoutMs = 10000) {
     const server = Object.create(SocketServer.prototype);
     Object.assign(server, {
         pendingRequests: new Map(),
-        server: { id: "server", workerId: 1, usage: { send() {} } },
+        config: { retry: { timeout: timeoutMs } },
+        server: {
+            id: "server", workerId: 1,
+            config: { get: () => undefined },
+            usage: { send() {} }
+        },
         organizations: new Map(),
         sockets: new Map()
     });
     return server;
 }
 
+function candidateSocket(id = "target-socket", clientId = "target-client") {
+    return { id, clientId, organizationId: "org", readyState: 1 };
+}
+
+function responseSocket(onResponse) {
+    const receiver = {};
+    return {
+        readyState: 1,
+        send(frame, _options, callback) {
+            const complete = receiveSocketSegment(receiver, frame, typeof frame !== "string");
+            if (complete) {
+                const response = decodeSegments(complete, { operators: true });
+                releaseSocketSegments(receiver, complete);
+                onResponse(response);
+            }
+            callback?.();
+        }
+    };
+}
+
+function acceptedSocket(candidate) {
+    return {
+        id: candidate.id,
+        clientId: candidate.clientId,
+        organizationId: candidate.organizationId,
+        host: "example.test",
+        send(frame, _options, callback) {
+            this.frames.push(frame);
+            callback?.();
+        },
+        frames: []
+    };
+}
+
+function decodeFrames(socket) {
+    const receiver = {};
+    const messages = [];
+    for (const frame of socket.frames) {
+        const complete = receiveSocketSegment(receiver, frame, typeof frame !== "string");
+        if (!complete) continue;
+        messages.push(decodeSegments(complete, { operators: false }));
+        releaseSocketSegments(receiver, complete);
+    }
+    return messages;
+}
+
 test("server requests correlate a response and remove the UUID listener", async () => {
     const server = serverFixture();
-    server.send = async payload => {
+    const socket = candidateSocket();
+    server.send = async (sockets, payload) => {
+        assert.deepEqual(sockets, [socket]);
         queueMicrotask(() => server.emit(payload.uuid, {
             uuid: payload.uuid,
-            clientId: "target-client",
-            socketId: "target-socket",
+            clientId: socket.clientId,
+            socketId: socket.id,
+            organizationId: socket.organizationId,
             response: true,
             result: "client-result"
         }));
-        return ["target-client"];
+        return { socket, bytes: 1 };
     };
 
-    const response = await server.request({
-        execute: "browser.query",
-        clientId: "target-client",
-        socketId: "target-socket"
-    }, { timeoutMs: 500 });
+    const response = await server.request([socket], { execute: "browser.query" });
     assert.equal(typeof response.uuid, "string");
     assert.equal(response.result, "client-result");
     assert.equal(server.pendingRequests.size, 0);
 });
 
 test("server request timeouts remove the one-time listener", async () => {
-    const server = serverFixture();
-    server.send = async () => ["target-client"];
+    const server = serverFixture(5);
+    const socket = candidateSocket();
+    server.send = async () => ({ socket, bytes: 1 });
 
     await assert.rejects(
-        server.request({ execute: "browser.query", clientId: "target-client" }, { timeoutMs: 5 }),
+        server.request([socket], { execute: "browser.query" }),
         /timed out/
     );
     assert.equal(server.pendingRequests.size, 0);
 });
 
 test("server request timeout can abort while transport transmission is pending", async () => {
-    const server = serverFixture();
+    const server = serverFixture(5);
     server.send = () => new Promise(() => {});
 
     await assert.rejects(
-        server.request({ execute: "browser.query", clientId: "target-client" }, { timeoutMs: 5 }),
+        server.request([candidateSocket()], { execute: "browser.query" }),
         /timed out/
     );
     assert.equal(server.pendingRequests.size, 0);
 });
 
-test("server incoming requests execute once, publish the full path, and respond", async t => {
+test("server incoming requests execute once, publish the full path, and respond on the accepted socket", async t => {
     const server = serverFixture();
+    const socket = acceptedSocket(candidateSocket("socket-1", "client-1"));
     const path = "echo.object.read";
     const seen = [];
     let executions = 0;
     const listener = payload => seen.push(payload.execute);
     server.once(path, listener);
     server.server.echo = {
-        async execute(payload, options) {
+        async execute(payload) {
             executions++;
-            assert.equal(options.send, false);
+            assert.equal(payload.value, 4);
             return { success: true, value: payload.value + 1 };
         }
     };
-    const responses = [];
-    server.send = async payload => { responses.push(payload); return ["client"]; };
     t.after(() => server.off(path, listener));
 
-    await server.Message({
-        id: "socket-1", clientId: "client-1", organizationId: "org", host: "example.test"
-    }, { execute: path, uuid: "request-1", value: 4 });
-    await new Promise(resolve => setImmediate(resolve));
+    await server.Message(socket, { execute: path, uuid: "request-1", request: true, value: 4 });
 
     assert.equal(executions, 1);
     assert.deepEqual(seen, [path]);
-    assert.equal(responses.length, 1);
-    assert.equal(responses[0].uuid, "request-1");
-    assert.equal(responses[0].response, true);
-    assert.equal(responses[0].value, 5);
+    const [response] = decodeFrames(socket);
+    assert.equal(response.uuid, "request-1");
+    assert.equal(response.response, true);
+    assert.equal(response.value, 5);
 });
 
-test("server execution failures return a correlated error response", async () => {
+test("server execution failures return a correlated error response on the accepted socket", async () => {
     const server = serverFixture();
+    const socket = acceptedSocket(candidateSocket("socket-1", "client-1"));
     server.server.fail = { execute: async () => { throw new Error("module failed"); } };
-    let response;
-    server.send = async payload => { response = payload; return ["client"]; };
 
-    await server.Message({
-        id: "socket-1", clientId: "client-1", organizationId: "org", host: "example.test"
-    }, { execute: "fail.run", uuid: "failed-request" });
+    await server.Message(socket, { execute: "fail.run", uuid: "failed-request", request: true });
 
+    const [response] = decodeFrames(socket);
     assert.equal(response.uuid, "failed-request");
     assert.equal(response.response, true);
     assert.equal(response.success, false);
@@ -133,27 +178,19 @@ test("server incoming UUID responses resolve without module execution", async t 
 
 test("server initiated requests complete through the client module and return on the same socket", async t => {
     const server = serverFixture();
+    const candidate = candidateSocket("target-socket", SocketClient.clientId);
+    const accepted = acceptedSocket(candidate);
     const previous = globalThis.CoCreate;
     globalThis.CoCreate = {
         browser: { execute: async payload => ({ success: true, value: payload.value * 2 }) }
     };
-    const acceptedSocket = {
-        id: "target-socket", clientId: "target-client", organizationId: "org", host: "example.test"
-    };
-    const transportState = {};
-    const responseSocket = {
-        readyState: 1,
-        send(frame) {
-            const complete = receiveSocketSegment(transportState, frame, typeof frame !== "string");
-            if (!complete) return;
-            const response = decodeSegments(complete, { operators: true });
-            releaseSocketSegments(transportState, complete);
-            queueMicrotask(() => server.Message(acceptedSocket, response));
-        }
-    };
-    server.send = async payload => {
-        await SocketClient.Message(responseSocket, payload);
-        return ["target-client"];
+    const transport = responseSocket(response => {
+        queueMicrotask(() => server.Message(accepted, response));
+    });
+    server.send = async (sockets, payload) => {
+        assert.deepEqual(sockets, [candidate]);
+        await SocketClient.Message(transport, payload);
+        return { socket: candidate, bytes: 1 };
     };
     t.after(() => {
         if (previous === undefined) delete globalThis.CoCreate;
@@ -161,8 +198,8 @@ test("server initiated requests complete through the client module and return on
     });
 
     const [first, second] = await Promise.all([
-        server.request({ execute: "browser.query", clientId: "target-client", socketId: "target-socket", value: 3 }, { timeoutMs: 500 }),
-        server.request({ execute: "browser.query", clientId: "target-client", socketId: "target-socket", value: 7 }, { timeoutMs: 500 })
+        server.request([candidate], { execute: "browser.query", value: 3 }),
+        server.request([candidate], { execute: "browser.query", value: 7 })
     ]);
     assert.equal(first.value, 6);
     assert.equal(second.value, 14);
