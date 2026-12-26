@@ -633,7 +633,7 @@ const CoCreateSocketClient = {
                 if (isApplicationMessage(data)) {
                 if (!this.enqueueDeferred(data, false, stateKey)) break;
                 } else {
-                    this.transmit(data, Infinity, destinationUrls).then(sent => {
+                    this.transmit(data, destinationUrls).then(sent => {
                         if (!sent) this.messageQueue.set(stateKey, data);
                     }).catch(error => this.rejectPendingMessage(stateKey, error));
                 }
@@ -647,7 +647,7 @@ const CoCreateSocketClient = {
                 this.messageQueue.delete(stateKey);
                 const destinationUrl = requestStateDestination(stateKey);
                 const destinationUrls = destinationUrl === undefined ? undefined : [destinationUrl];
-                this.transmit(data, Infinity, destinationUrls).then(sent => {
+                this.transmit(data, destinationUrls).then(sent => {
                     if (!sent) this.messageQueue.set(stateKey, data);
                 }).catch(error => this.rejectPendingMessage(stateKey, error));
             }
@@ -691,8 +691,7 @@ const CoCreateSocketClient = {
             reject(new Error(`A Socket request with UUID ${UUID} is already pending.`));
             return;
         }
-        const timeout = options.timeoutMs;
-        for (const key of requestKeys) this.addListener(UUID, key, requestKeys, resolve, reject, timeout);
+        for (const key of requestKeys) this.addListener(UUID, key, requestKeys, resolve, reject, options.timeoutMs);
         for (const key of requestKeys) this.pendingMessages.set(key, { ...data });
         if (this.deferActive && isApplicationMessage(data)) {
             delete data.status;
@@ -705,7 +704,7 @@ const CoCreateSocketClient = {
 
         let sent;
         try {
-            sent = await this.transmit(data, Infinity, destinationUrls);
+            sent = await this.transmit(data, destinationUrls);
         } catch (error) {
             this.rejectPendingMessage(requestKeys[0], error);
             return;
@@ -717,10 +716,8 @@ const CoCreateSocketClient = {
         }
     },
 
-    async transmit(data, deadline = Infinity, destinationUrls) {
-        if (Date.now() >= deadline) return false;
+    async transmit(data, destinationUrls) {
         const sockets = await this.getSockets(data, destinationUrls);
-        if (Date.now() >= deadline) return false;
         if (!sockets.length) return false;
         let sent = false;
         for (const socket of sockets) {
@@ -731,10 +728,8 @@ const CoCreateSocketClient = {
                 this.serverStorage &&
                 this.organizationBalance
             )) {
-                if (deadline !== Infinity) continue;
                 return false;
             }
-            if (Date.now() >= deadline) return sent;
 
             delete data.status;
             let outgoing = data;
@@ -747,7 +742,7 @@ const CoCreateSocketClient = {
                     outgoing = { ...data, apiKey: runtime.apiKey };
                 }
             }
-            await sendEnvelope(socket, outgoing, { operators: true, deadline }, getSocketFrameSize(config.get('socket.frameSize')));
+            await sendEnvelope(socket, outgoing, { operators: true }, getSocketFrameSize(config.get('socket.frameSize')));
             data.status = "sent";
             sent = true;
         }
@@ -851,7 +846,7 @@ const CoCreateSocketClient = {
         const destinationUrl = requestStateDestination(stateKey);
         const destinationUrls = destinationUrl === undefined ? undefined : [destinationUrl];
         try {
-            const sent = await this.transmit(data, Infinity, destinationUrls);
+            const sent = await this.transmit(data, destinationUrls);
             if (!sent) {
                 if (this.deferredProbeUuid === stateKey) this.deferredProbeUuid = null;
                 this.enqueueDeferred(data, true, stateKey, duration);
@@ -900,7 +895,7 @@ const CoCreateSocketClient = {
                 const destinationUrl = requestStateDestination(stateKey);
                 const destinationUrls = destinationUrl === undefined ? undefined : [destinationUrl];
                 try {
-                    sent = await this.transmit(data, Infinity, destinationUrls);
+                    sent = await this.transmit(data, destinationUrls);
                 } catch (error) {
                     this.rejectPendingMessage(stateKey, error);
                     continue;
