@@ -119,6 +119,14 @@ function isApplicationMessage(data) {
         !(data.execute && socketProtocolExecutes.has(data.execute)));
 }
 
+function logConnectionError(error, lifecycle) {
+    if (error?.code === "ECONNREFUSED" || /\bECONNREFUSED\b/.test(error?.message || "")) {
+        console.info(`[@cocreate/socket] Connection refused; ${lifecycle}.`);
+        return;
+    }
+    console.error("[@cocreate/socket] Socket connection error:", error);
+}
+
 let organizationPromise = null;
 let clientInitialization = Promise.resolve();
 let resolvedHostScope = { storage: undefined, database: undefined };
@@ -382,7 +390,7 @@ const CoCreateSocketClient = {
 
                 this.set(socket);
             } catch (error) {
-                console.error("[@cocreate/socket] Connection setup failed:", error);
+                logConnectionError(error, "retrying");
                 if (this.get(url) === placeholder) this.reconnect(data, placeholder);
                 continue;
             }
@@ -405,7 +413,7 @@ const CoCreateSocketClient = {
             socket.onerror = function (event) {
                 clearSocketSegments(socket);
                 self.notifyDisconnect(socket, event);
-                if (!isBrowser) console.error("[@cocreate/socket] Server socket transport error:", event.error || event);
+                if (!isBrowser) logConnectionError(event.error || event, "reconnecting");
                 else if (!window.navigator.onLine)
                     console.log("offline");
 
