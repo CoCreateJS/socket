@@ -691,15 +691,10 @@ const CoCreateSocketClient = {
             reject(new Error(`A Socket request with UUID ${UUID} is already pending.`));
             return;
         }
-        const peer = this.clientInfo?.type === 'server';
-        const retry = this.socketConfig?.retry ?? defaultSocketConfig.retry;
-        const configuredTimeout = Number.isFinite(retry.timeout) && retry.timeout > 0 ? retry.timeout : 10000;
-        const timeout = peer ? Math.min(configuredTimeout,
-            Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : configuredTimeout) : options.timeoutMs;
-        const deadline = peer ? Date.now() + timeout : Infinity;
+        const timeout = options.timeoutMs;
         for (const key of requestKeys) this.addListener(UUID, key, requestKeys, resolve, reject, timeout);
         for (const key of requestKeys) this.pendingMessages.set(key, { ...data });
-        if (!peer && this.deferActive && isApplicationMessage(data)) {
+        if (this.deferActive && isApplicationMessage(data)) {
             delete data.status;
             if (requestKeys.every(key => this.enqueueDeferred(data, true, key)) && this.connected &&
                 !this.deferTimer && !this.deferredProbeUuid) {
@@ -710,18 +705,6 @@ const CoCreateSocketClient = {
 
         let sent;
         try {
-            if (peer) {
-                const backoff = createBackoff(retry);
-                while (requestKeys.some(key => this.pendingRequests.has(key)) && Date.now() < deadline) {
-                    sent = this.deferActive && isApplicationMessage(data) ? false : await this.transmit(data, deadline, destinationUrls);
-                    if (sent || !requestKeys.some(key => this.pendingRequests.has(key))) return;
-                    await new Promise(resolve => setTimeout(resolve,
-                        Math.max(0, Math.min(backoff.next(), deadline - Date.now()))));
-                }
-                if (requestKeys.some(key => this.pendingRequests.has(key)))
-                    this.rejectPendingMessage(requestKeys[0], new Error('Peer delivery deadline exceeded.'));
-                return;
-            }
             sent = await this.transmit(data, Infinity, destinationUrls);
         } catch (error) {
             this.rejectPendingMessage(requestKeys[0], error);
