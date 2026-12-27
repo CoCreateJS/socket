@@ -1028,7 +1028,7 @@ export class SocketServer {
                 return;
             }
 
-            this.server.usage.send({
+            this.server.usage?.send?.({
                 organizationId: socket.organizationId,
                 type: "ingress",
                 payload: data && typeof data === 'object' ? redactCredentials(data) : '[REDACTED]',
@@ -1285,7 +1285,7 @@ export class SocketServer {
             }
             if (!bytes) continue;
             this.server.emit("notification", { sent: [socket.clientId] });
-            this.server.usage.send({ organizationId: socket.organizationId, type: "egress", payload, bytes });
+            this.server.usage?.send?.({ organizationId: socket.organizationId, type: "egress", payload, bytes });
             return { socket, bytes };
         }
         return false;
