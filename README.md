@@ -84,19 +84,22 @@ Set `socket.frameSize` through CoCreate's existing configuration system in KiB. 
 -   `broadcastClient` controls whether a received server message is relayed to the browser's other same-origin contexts.
 -   `broadcastSender: false` prevents the originating frame from firing normal execute listeners for the response. The response still returns and resolves its UUID promise.
 
-The socket server sends to one connected socket for each selected `clientId`. If one socket cannot be reached, it can try another socket belonging to that client. Browser-context awareness is then handled by the client when `broadcastClient` is enabled.
+The socket server sends to one connected socket for each selected `clientId`. If one socket cannot be reached, it can try another socket belonging to that client. Same-origin browser-frame relaying is handled by the client when `broadcastClient` is enabled.
 
 ### Server-side destination distribution
 
-`SocketServer.send()` resolves awareness references against the organization's
-`awareness` array, or destination selectors against its active `clients` array.
-Awareness is the primary recipient source when supplied and other selectors
-narrow that result; the existing same-worker awareness index supplements local
-CRUD mutation delivery. Otherwise `cluster`, `server`, `worker`, and `client` select
+Send resolves native resource holders from DB's canonical
+`system / awareness / objects` records and logical client subscriptions from
+`system / awareness / clients`, then supplies resolved destinations to Socket.
+Socket does not query DB Awareness collections; it sends to selected connected
+clients or peer workers. Otherwise
+`cluster`, `server`, `worker`, and `client` select
 recipients progressively. Their shared conventions are: `""` selects one
 eligible entry, an ID selects that entry, a populated array selects those IDs,
 and `[]` selects all eligible entries in scope. Worker IDs are numeric and
-worker `0` is a valid explicit target. With no awareness or destination selector,
+worker `0` is a valid explicit target. A server-level DB holder is resolved by
+Send to the server's base listener; the worker selector stays absent in its
+destination envelope. With no destination selector,
 the send only responds to its originating requester.
 
 Distribution follows the destination hierarchy. A different cluster receives
@@ -218,9 +221,8 @@ external wrapper so existing Socket consumers keep their usual behavior.
 The Cluster mesh prototype uses the client handoff to pass decoded peer
 envelopes to `server.send(envelope)`, and it uses `SocketServer.send(envelope)`
 to publish to peers. The operation in `execute` travels with the envelope.
-Recipient selection is another application decision. A mesh wrapper can supply
-its own awareness lookup for its dedicated Socket Server while keeping
-Socket Server's authorization and send path.
+Send owns canonical DB resource and logical client discovery; Socket owns the
+transport and live connection selection.
 
 ## Client and socket selection
 
@@ -228,11 +230,10 @@ Socket Server's authorization and send path.
 identifies the originating browser client, while `client` selects destination
 clients. `socketId` identifies the originating socket. The server tries one
 connected socket for each selected client, preferring the requester for its own
-response and trying another socket for that client if a write fails. Awareness
-references select clients through the organization's database awareness array.
-Server, worker and cluster selectors constrain that route progressively.
+response and trying another socket for that client if a write fails. Server,
+worker and cluster selectors constrain the resolved route progressively.
 
-For each selected client, the server attempts its connected sockets in order and stops after the first successful write. The originating socket is tried first for its client, including awareness-routed delivery. Awareness references select clients, with other sockets for those clients available as fallbacks. A write succeeds only when the WebSocket send callback reports no error. This provides socket failover without sending duplicate copies to every socket belonging to the same browser client.
+For each selected client, the server attempts its connected sockets in order and stops after the first successful write. The originating socket is tried first for its own response. Other sockets belonging to a selected client remain available as fallbacks. A write succeeds only when the WebSocket send callback reports no error. This provides socket failover without sending duplicate copies to every socket belonging to the same browser client.
 
 `broadcastClient` and `broadcastSender` are forwarded to SocketClient. Browser-context relaying and originating-frame listener suppression are handled by the client implementation in this package; they do not change socket selection on the server.
 
@@ -254,9 +255,9 @@ Authorization may reject a message or return an authorized envelope. The authori
 
 `server.socket` remains the Socket Server instance, and the existing Socket
 Client is attached as `server.socket.client`. CoCreate Server binds
-`server.send(envelope)` to `server.socket.send()`. Socket Server resolves DB
-awareness and client destinations, delivers directly to matching active local
-sockets, and uses Socket Client for destinations on other workers. Same-server
+`server.send(envelope)` to `server.socket.send()`. Send resolves DB Awareness
+records and client subscriptions before Socket Server delivers directly to
+matching active local sockets or uses Socket Client for destinations on other workers. Same-server
 workers use `localhost`; remote workers use `${serverId}.${host}` and the
 dedicated worker WSS port. Socket Client owns its normal connection,
 authentication, reconnection, and request/response lifecycle.
