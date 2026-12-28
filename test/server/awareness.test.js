@@ -48,6 +48,7 @@ async function fixture(t) {
     } };
     t.after(async () => {
         socket.close();
+        await db.persistence?.idle();
         await db.trees.close();
         await db.persistence?.idle();
         for (const [event, listeners] of previous)
