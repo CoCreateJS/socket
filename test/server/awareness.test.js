@@ -20,7 +20,7 @@ async function fixture(t) {
     server.workers.awareness = new Map();
     const requests = [];
     server.send = async payload => payload;
-    const db = await createRuntime(server, { config: { persistencePath: directory } });
+    const db = await createRuntime(server, { config: { persistence: { path: directory } } });
     const socket = new SocketServer(server);
     server.socket = socket;
     const messages = new Map();
