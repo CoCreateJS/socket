@@ -126,7 +126,7 @@ test('outgoing segmented preflight rejects invalid sections before writing an en
     const unsupported = { byteLength: 2 };
     class OversizedView extends Uint8Array { get byteLength() { return MAX_TRANSFER_SIZE + 1; } }
     class InvalidSizeBlob extends Blob { get size() { return Number.NaN; } }
-    const badSections = [unsupported, new OversizedView(0), new Blob([new Uint8Array([1])]), new File([new Uint8Array([1])], 'f.bin')];
+    const badSections = [unsupported, new OversizedView(0)];
 
     for (const section of badSections) {
         const { socket, frames } = captureSocket();
@@ -148,6 +148,17 @@ test('outgoing segmented preflight rejects invalid sections before writing an en
         version: 3, flags: 0, index: null, json: '{}', binaries: new Array(1025).fill(new Uint8Array())
     }, { frameSize: 64 * 1024 }));
     assert.equal(frames.length, 0);
+});
+
+test('Blob and File sections pass size preflight without reading content', async () => {
+    class NoReadBlob extends Blob { arrayBuffer() { throw new Error('preflight read Blob content'); } }
+    const { socket, frames } = captureSocket();
+    const sections = [new NoReadBlob([new Uint8Array([1, 2])]), new File([new Uint8Array([3])], 'f.bin')];
+    const sent = await sendSocketSegments(socket, {
+        version: 5, flags: 0, index: null, json: '{}', binaries: sections
+    }, { frameSize: 64 * 1024 });
+    assert.equal(frames.length, 3);
+    assert.equal(sent, new TextEncoder().encode(frames[0]).byteLength + frames[1].byteLength + frames[2].byteLength);
 });
 
 test('valid byte sections retain frame order and egress counts UTF-8 bytes plus CCS1 bytes', async () => {

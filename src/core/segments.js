@@ -20,11 +20,15 @@ export function toUint8Array(value) {
     throw new TypeError("Segment payload must be binary");
 }
 
+export function isBlobPayload(value) {
+    return typeof Blob !== 'undefined' && value instanceof Blob;
+}
+
 /** Return a supported section's byte size without reading or copying its contents. */
 export function getSegmentPayloadSize(value, { allowBlob = false } = {}) {
     let size;
     if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) size = value.byteLength;
-    else if (allowBlob && typeof Blob !== 'undefined' && value instanceof Blob) size = value.size;
+    else if (allowBlob && isBlobPayload(value)) size = value.size;
     else throw new TypeError("Segment payload must be binary");
 
     if (!Number.isSafeInteger(size) || size < 0) {
@@ -34,6 +38,24 @@ export function getSegmentPayloadSize(value, { allowBlob = false } = {}) {
         throw new RangeError(`Segment transfer exceeds ${MAX_TRANSFER_SIZE} bytes`);
     }
     return size;
+}
+
+function* segmentRanges(payloadSize, segmentSize) {
+    if (payloadSize <= segmentSize) {
+        yield { type: SINGLE, offset: 0, length: payloadSize, total: payloadSize };
+        return;
+    }
+    for (let offset = 0; offset < payloadSize; offset += segmentSize) {
+        yield { type: CHUNK, offset, length: Math.min(segmentSize, payloadSize - offset), total: payloadSize };
+    }
+}
+
+function resolveSegmentId(options) {
+    const requestedId = options?.id;
+    if (requestedId !== undefined && (!Number.isInteger(requestedId) || requestedId <= 0 || requestedId > 0xffffffff)) {
+        throw new RangeError("Segment id must be a nonzero uint32");
+    }
+    return requestedId;
 }
 
 export function validateSegmentSize(segmentSize) {
@@ -77,28 +99,41 @@ export function* createSegments(payload, segmentSize = DEFAULT_SEGMENT_SIZE, opt
     const payloadSize = getSegmentPayloadSize(payload);
     payload = toUint8Array(payload);
     validateSegmentSize(segmentSize);
-    const requestedId = options?.id;
-    if (requestedId !== undefined && (!Number.isInteger(requestedId) || requestedId <= 0 || requestedId > 0xffffffff)) {
-        throw new RangeError("Segment id must be a nonzero uint32");
-    }
+    const requestedId = resolveSegmentId(options);
     if (payloadSize <= segmentSize && requestedId === undefined) {
         yield payload;
         return;
     }
 
     const id = requestedId ?? createSegmentId();
-    if (payloadSize <= segmentSize) {
-        yield frame(payload, SINGLE, id);
+    for (const range of segmentRanges(payloadSize, segmentSize)) {
+        yield frame(
+            payload.subarray(range.offset, range.offset + range.length),
+            range.type,
+            id,
+            range.offset,
+            range.total
+        );
+    }
+}
+
+/** Create the same CCS1 frames as createSegments while reading one Blob slice at a time. */
+export async function* createBlobSegments(payload, segmentSize = DEFAULT_SEGMENT_SIZE, options = {}) {
+    const payloadSize = getSegmentPayloadSize(payload, { allowBlob: true });
+    if (!isBlobPayload(payload)) throw new TypeError("Segment payload must be a Blob or File");
+    validateSegmentSize(segmentSize);
+    const requestedId = resolveSegmentId(options);
+    if (payloadSize <= segmentSize && requestedId === undefined) {
+        yield new Uint8Array(await payload.slice(0, payloadSize).arrayBuffer());
         return;
     }
-    for (let offset = 0; offset < payloadSize; offset += segmentSize) {
-        yield frame(
-            payload.subarray(offset, Math.min(offset + segmentSize, payloadSize)),
-            CHUNK,
-            id,
-            offset,
-            payloadSize
-        );
+
+    const id = requestedId ?? createSegmentId();
+    for (const range of segmentRanges(payloadSize, segmentSize)) {
+        let bytes = new Uint8Array(await payload.slice(range.offset, range.offset + range.length).arrayBuffer());
+        const segment = frame(bytes, range.type, id, range.offset, range.total);
+        bytes = null;
+        yield segment;
     }
 }
 

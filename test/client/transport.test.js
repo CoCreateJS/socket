@@ -238,6 +238,8 @@ test('client holds all app messages, retries one deferred request, then drains o
     const organizationId = 'client-defer-test';
     const url = `${host}/${organizationId}`;
     const requests = [];
+    const receivedFiles = [];
+    const deferredBytes = Uint8Array.from({ length: 100_000 }, (_, index) => index & 255);
     let firstDefers = 0;
     let firstDeferred;
     const firstDeferredPromise = new Promise(resolve => { firstDeferred = resolve; });
@@ -265,9 +267,10 @@ test('client holds all app messages, retries one deferred request, then drains o
         socket.on('message', async (frame, isBinary) => {
             const complete = receiveSocketSegment(receiver, frame, isBinary);
             if (!complete) return;
-            const request = decodeSegments(complete, { operators: false });
+            const request = decodeSegments(complete, { operators: true });
             releaseSocketSegments(receiver, complete);
             requests.push(request.execute);
+            if (request.file) receivedFiles.push(request.file);
             if (request.execute === 'first' && firstDefers < 2) {
                 firstDefers++;
                 await sendEncoded(socket, {
@@ -281,7 +284,7 @@ test('client holds all app messages, retries one deferred request, then drains o
         });
     });
 
-    const first = SocketClient.send({ execute: 'first', host, organizationId });
+    const first = SocketClient.send({ execute: 'first', host, organizationId, file: new Blob([deferredBytes]) });
     await firstDeferredPromise;
     for (let attempt = 0; attempt < 100 && !SocketClient.deferActive; attempt++)
         await new Promise(resolve => setTimeout(resolve, 1));
@@ -295,5 +298,53 @@ test('client holds all app messages, retries one deferred request, then drains o
     assert.equal(firstResponse.accepted, true);
     assert.equal(secondResponse.accepted, true);
     assert.deepEqual(requests, ['first', 'first', 'first', 'second']);
+    assert.equal(receivedFiles.length, 3);
+    for (const file of receivedFiles) assert.deepEqual(file, deferredBytes);
     assert.equal(SocketClient.deferActive, false);
+});
+
+test('client-to-server and server-to-client Socket messages carry bounded Blob sections', { timeout: 10000 }, async t => {
+    await SocketClient.init();
+    const organizationId = `client-blob-${Date.now()}`;
+    const server = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+    await new Promise(resolve => server.once('listening', resolve));
+    const host = `ws://127.0.0.1:${server.address().port}`;
+    const url = `${host}/${organizationId}`;
+    const received = [];
+    server.on('connection', socket => {
+        sendEncoded(socket, { execute: 'connect', connectedKey: `/${organizationId}` }, { operators: false });
+        const receiver = {};
+        socket.on('message', async (frame, isBinary) => {
+            const complete = receiveSocketSegment(receiver, frame, isBinary);
+            if (!complete) return;
+            const request = decodeSegments(complete, { operators: true });
+            releaseSocketSegments(receiver, complete);
+            received.push(request);
+            await sendEncoded(socket, {
+                ...request,
+                response: true,
+                broadcastSender: false,
+                file: new Blob([request.file])
+            }, { operators: true });
+        });
+    });
+    t.after(async () => {
+        const socket = SocketClient.get(url);
+        if (socket) {
+            socket.onclose = null;
+            socket.onerror = null;
+            socket.terminate();
+            SocketClient.delete(url);
+        }
+        for (const socket of server.clients) socket.terminate();
+        await new Promise(resolve => server.close(resolve));
+    });
+
+    const expected = Uint8Array.from({ length: 100_000 }, (_, index) => index & 255);
+    const response = await SocketClient.send({
+        execute: 'echo.blob', host, organizationId, broadcast: false, file: new Blob([expected])
+    });
+    assert.equal(response.response, true);
+    assert.deepEqual(received[0].file, expected);
+    assert.deepEqual(response.file, expected);
 });

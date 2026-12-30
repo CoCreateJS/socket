@@ -1,5 +1,5 @@
 import config from '@cocreate/config';
-import { createSegments, createSegmentManifest, getSegmentPayloadSize, validateSegmentSize, SegmentAssembler } from './segments.js';
+import { createSegments, createBlobSegments, createSegmentManifest, getSegmentPayloadSize, isBlobPayload, validateSegmentSize, SegmentAssembler } from './segments.js';
 
 export function getSocketFrameSize(value = config.get('socket.frameSize')) {
     const kib = Number(value ?? 64);
@@ -24,16 +24,22 @@ function utf8ByteLength(value) {
     return byteLength;
 }
 
+function waitForSocketCapacity(socket, frameSize, deadline = Infinity) {
+    const limit = Math.max(frameSize * 2, 128 * 1024);
+    checkSocketWrite(socket, deadline);
+    if ((socket.bufferedAmount || 0) <= limit) return null;
+    return (async () => {
+        while ((socket.bufferedAmount || 0) > limit) {
+            checkSocketWrite(socket, deadline);
+            await new Promise(resolve => setTimeout(resolve, Math.min(10, deadline - Date.now())));
+        }
+        checkSocketWrite(socket, deadline);
+    })();
+}
+
 async function sendMessage(socket, data, frameSize, deadline = Infinity) {
-    const check = () => {
-        if (socket.readyState !== undefined && socket.readyState !== 1) throw new Error('Socket is not open');
-        if (Date.now() >= deadline) throw new Error('Socket write deadline exceeded');
-    };
-    while ((socket.bufferedAmount || 0) > Math.max(frameSize * 2, 128 * 1024)) {
-        check();
-        await new Promise(resolve => setTimeout(resolve, Math.min(10, deadline - Date.now())));
-    }
-    check();
+    const capacity = waitForSocketCapacity(socket, frameSize, deadline);
+    if (capacity) await capacity;
     await new Promise((resolve, reject) => {
         let timer;
         const finish = error => {
@@ -50,12 +56,17 @@ async function sendMessage(socket, data, frameSize, deadline = Infinity) {
     });
 }
 
+function checkSocketWrite(socket, deadline) {
+    if (socket.readyState !== undefined && socket.readyState !== 1) throw new Error('Socket is not open');
+    if (Date.now() >= deadline) throw new Error('Socket write deadline exceeded');
+}
+
 /** Send a CoSON envelope and its independently framed binary sections over a WebSocket. */
 export async function sendSocketSegments(socket, segments, options = {}) {
     const frameSize = options.frameSize ?? getSocketFrameSize();
     validateSegmentSize(frameSize);
     const manifest = createSegmentManifest(segments.binaries);
-    for (const section of segments.binaries) getSegmentPayloadSize(section);
+    for (const section of segments.binaries) getSegmentPayloadSize(section, { allowBlob: true });
     const { messageId } = manifest;
     const binaryIds = manifest.segmentIds;
     const index = segments.index ? new TextDecoder().decode(segments.index) : null;
@@ -72,9 +83,22 @@ export async function sendSocketSegments(socket, segments, options = {}) {
     await sendMessage(socket, envelope, frameSize, options.deadline);
     let sent = envelopeBytes;
     for (let i = 0; i < segments.binaries.length; i++) {
-        for (const segment of createSegments(segments.binaries[i], frameSize, { id: binaryIds[i] })) {
-            await sendMessage(socket, segment, frameSize, options.deadline);
-            sent += segment.byteLength;
+        const section = segments.binaries[i];
+        if (isBlobPayload(section)) {
+            const frames = createBlobSegments(section, frameSize, { id: binaryIds[i] })[Symbol.asyncIterator]();
+            while (true) {
+                const capacity = waitForSocketCapacity(socket, frameSize, options.deadline);
+                if (capacity) await capacity;
+                const next = await frames.next();
+                if (next.done) break;
+                await sendMessage(socket, next.value, frameSize, options.deadline);
+                sent += next.value.byteLength;
+            }
+        } else {
+            for (const segment of createSegments(section, frameSize, { id: binaryIds[i] })) {
+                await sendMessage(socket, segment, frameSize, options.deadline);
+                sent += segment.byteLength;
+            }
         }
     }
     return sent;
