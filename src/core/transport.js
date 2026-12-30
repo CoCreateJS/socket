@@ -44,6 +44,7 @@ export async function sendSocketSegments(socket, segments, options = {}) {
     const index = segments.index ? new TextDecoder().decode(segments.index) : null;
     const envelope = JSON.stringify({
         $cosonSegments: 1,
+        ...(segments.version === undefined ? {} : { version: segments.version }),
         messageId,
         flags: segments.flags,
         index,
@@ -80,6 +81,7 @@ function toCoSONSegments(complete) {
     const envelope = complete.message;
     const result = {
         messageId: complete.messageId,
+        ...(envelope.version === undefined ? {} : { version: envelope.version }),
         json: JSON.stringify(envelope.value),
         flags: envelope.flags,
         index: envelope.index == null ? null : new TextEncoder().encode(envelope.index),
