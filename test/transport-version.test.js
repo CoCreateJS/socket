@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { encodeSegments, decodeSegments } from '@cocreate/coson';
-import { sendSocketSegments, receiveSocketSegment } from '../src/core/transport.js';
+import { sendSocketSegments, receiveSocketSegment, releaseSocketSegments } from '../src/core/transport.js';
 import { createSegments } from '../src/core/segments.js';
 
 function captureSocket() {
@@ -17,6 +17,7 @@ function receiveCaptured(frames) {
     let result;
     for (const frame of frames)
         result = receiveSocketSegment(state, frame, typeof frame !== 'string') || result;
+    if (result) releaseSocketSegments(state, result);
     return result;
 }
 
@@ -64,6 +65,7 @@ test('historical envelopes without CoSON version remain unversioned and readable
     const reconstructed = receiveSocketSegment(state, chunk, true);
     assert.equal(Object.hasOwn(reconstructed, 'version'), false);
     assert.deepEqual([...decodeSegments(reconstructed, { operators: true }).data], [8, 9]);
+    releaseSocketSegments(state, reconstructed);
 });
 
 test('legacy binary references remain readable with CoSON versions 3 and 4', async () => {
@@ -107,9 +109,11 @@ test('Socket passes version/reference mismatches to CoSON validation', () => {
         assert.equal(receiveSocketSegment(state, JSON.stringify(envelope), false), null);
         const chunk = [...createSegments(new Uint8Array([1]), 64 * 1024, { id: 301 + version })][0];
         const reconstructed = receiveSocketSegment(state, chunk, true);
-        assert.throws(
-            () => decodeSegments(reconstructed, { operators: true }),
-            /invalid binary reference for frame version/
-        );
+        try {
+            assert.throws(
+                () => decodeSegments(reconstructed, { operators: true }),
+                /invalid binary reference for frame version/
+            );
+        } finally { releaseSocketSegments(state, reconstructed); }
     }
 });

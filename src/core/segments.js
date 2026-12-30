@@ -77,6 +77,12 @@ function frame(payload, type, id = 0, offset = 0, total = payload.byteLength) {
     return result;
 }
 
+function segmentIdFromFrame(value) {
+    const bytes = toUint8Array(value);
+    if (bytes.byteLength < HEADER_SIZE || !MAGIC.every((byte, i) => bytes[i] === byte)) return null;
+    return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(5);
+}
+
 /** Create ordered segments from a byte payload. Small payloads pass through unchanged. */
 export function createSegmentId() {
     const id = nextTransferId++ >>> 0;
@@ -151,6 +157,7 @@ export class SegmentReceiver {
     clear() {
         for (const transfer of this.transfers.values()) clearTimeout(transfer.timeout);
         this.transfers.clear();
+        this.leases = new WeakMap();
         this.bufferedBytes = 0;
     }
 
@@ -247,6 +254,7 @@ export class SegmentAssembler {
         this.receiver = new SegmentReceiver();
         this.messages = new Map();
         this.payloads = new Map();
+        this.expirationTimer = null;
     }
 
     addMessage(message, {
@@ -262,28 +270,56 @@ export class SegmentAssembler {
         }
         if (this.messages.has(id)) throw new TypeError('Duplicate segment message id');
         if (this.messages.size >= 64) throw new RangeError('Too many pending segment messages');
-        this.messages.set(id, { message, segmentIds, segments: new Array(segmentIds.length).fill(null) });
-        return this.resolve();
+        for (const entry of this.messages.values()) {
+            if (segmentIds.some(segmentId => entry.segmentIds.includes(segmentId))) {
+                throw new TypeError('Segment id is already owned by another pending message');
+            }
+        }
+        if (segmentIds.some(segmentId => {
+            const section = this.payloads.get(segmentId);
+            return section?.messageId !== undefined;
+        })) throw new TypeError('Segment id is already owned by another message');
+        const entry = { id, message, segmentIds, segments: new Array(segmentIds.length).fill(null), lastActivity: Date.now() };
+        this.messages.set(id, entry);
+        for (const segmentId of segmentIds) {
+            const section = this.payloads.get(segmentId);
+            if (section) section.messageId = id;
+        }
+        this.#touchMessage(entry, entry.lastActivity);
+        const complete = this.resolve();
+        this.#scheduleExpiration();
+        return complete;
     }
 
     push(value) {
         const complete = this.receiver.pushSegment(value);
-        if (!complete) return null;
+        if (!complete) {
+            const id = segmentIdFromFrame(value);
+            if (id !== null) {
+                this.#touchSegment(id, Date.now());
+                this.#scheduleExpiration();
+            }
+            return null;
+        }
         if (complete.id == null) return { legacy: complete.payload };
         if (this.payloads.has(complete.id)) {
             this.receiver.release(complete.payload);
             throw new TypeError('Duplicate segment id');
         }
-        this.payloads.set(complete.id, complete.payload);
-        return this.resolve();
+        const now = Date.now();
+        this.payloads.set(complete.id, { payload: complete.payload, lastActivity: now });
+        this.#touchSegment(complete.id, now);
+        const message = this.resolve();
+        this.#scheduleExpiration();
+        return message;
     }
 
     resolve() {
         for (const [messageId, entry] of this.messages) {
             const ready = entry.segmentIds.every((id, index) => {
-                const payload = this.payloads.get(id);
-                if (!payload) return false;
-                entry.segments[index] = payload;
+                const section = this.payloads.get(id);
+                if (!section) return false;
+                entry.segments[index] = section.payload;
                 return true;
             });
             if (ready) {
@@ -298,17 +334,81 @@ export class SegmentAssembler {
         if (message?.legacy) this.receiver.release(message.legacy);
         for (const bytes of message?.segments || []) {
             this.receiver.release(bytes);
-            for (const [id, payload] of this.payloads) {
-                if (payload === bytes) this.payloads.delete(id);
+            for (const [id, section] of this.payloads) {
+                if (section.payload === bytes) this.payloads.delete(id);
+            }
+        }
+        this.#scheduleExpiration();
+    }
+
+    clear() {
+        clearTimeout(this.expirationTimer);
+        this.expirationTimer = null;
+        for (const section of this.payloads.values()) this.receiver.release(section.payload);
+        this.payloads.clear();
+        this.messages.clear();
+        this.receiver.clear();
+    }
+
+    #touchMessage(entry, now) {
+        entry.lastActivity = now;
+        for (const id of entry.segmentIds) {
+            const section = this.payloads.get(id);
+            if (section) {
+                section.messageId = entry.id;
+                section.lastActivity = now;
             }
         }
     }
 
-    clear() {
-        for (const payload of this.payloads.values()) this.receiver.release(payload);
-        this.payloads.clear();
-        this.messages.clear();
-        this.receiver.clear();
+    #touchSegment(id, now) {
+        for (const entry of this.messages.values()) {
+            if (entry.segmentIds.includes(id)) this.#touchMessage(entry, now);
+        }
+    }
+
+    #isReferenced(id) {
+        for (const entry of this.messages.values()) if (entry.segmentIds.includes(id)) return true;
+        return false;
+    }
+
+    #removeMessage(id, entry) {
+        this.messages.delete(id);
+        for (const segmentId of entry.segmentIds) {
+            if (this.#isReferenced(segmentId)) continue;
+            const section = this.payloads.get(segmentId);
+            if (section) {
+                this.payloads.delete(segmentId);
+                this.receiver.release(section.payload);
+            }
+            this.receiver.delete(segmentId);
+        }
+    }
+
+    #expire() {
+        this.expirationTimer = null;
+        const now = Date.now();
+        for (const [id, entry] of this.messages) {
+            if (now - entry.lastActivity >= TRANSFER_TIMEOUT) this.#removeMessage(id, entry);
+        }
+        for (const [id, section] of this.payloads) {
+            if (now - section.lastActivity >= TRANSFER_TIMEOUT && !this.#isReferenced(id)) {
+                this.payloads.delete(id);
+                this.receiver.release(section.payload);
+            }
+        }
+        this.#scheduleExpiration();
+    }
+
+    #scheduleExpiration() {
+        clearTimeout(this.expirationTimer);
+        this.expirationTimer = null;
+        let expiresAt = Infinity;
+        for (const entry of this.messages.values()) expiresAt = Math.min(expiresAt, entry.lastActivity + TRANSFER_TIMEOUT);
+        for (const section of this.payloads.values()) expiresAt = Math.min(expiresAt, section.lastActivity + TRANSFER_TIMEOUT);
+        if (expiresAt !== Infinity) {
+            this.expirationTimer = setTimeout(() => this.#expire(), Math.max(0, expiresAt - Date.now()));
+        }
     }
 }
 
