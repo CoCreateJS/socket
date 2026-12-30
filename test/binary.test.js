@@ -1,16 +1,26 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import Config from '@cocreate/config';
-import { encode, decode, encodeSegments } from '@cocreate/coson';
+import { encode, decode, encodeSegments, decodeSegments } from '@cocreate/coson';
 import { SegmentReceiver, createFrames } from '../src/core/segments.js';
 import { clearSocketSegments, getSocketFrameSize, sendSocketSegments } from '../src/core/transport.js';
 import { SocketServer } from '../src/server.js';
 
 test('binary serialization preserves nested application values and binary types', () => {
+    const typed = new Uint16Array([4, 5]);
+    const typedBytes = new Uint8Array(typed.buffer, typed.byteOffset, typed.byteLength);
+    const backing = Buffer.from([8, 9, 10, 11]);
+    const offsetBuffer = backing.subarray(1, 3);
+    const offsetBufferBytes = new Uint8Array(offsetBuffer.buffer, offsetBuffer.byteOffset, offsetBuffer.byteLength);
+    const dataViewBuffer = new Uint8Array([12, 13, 14, 15]).buffer;
+    const dataView = new DataView(dataViewBuffer, 1, 2);
     const value = {
         string: 'hello', number: 12.5, boolean: true, nil: null, missing: undefined,
         nan: NaN, infinity: Infinity, bigint: 2n ** 80n, date: new Date(1234),
-        bytes: new Uint8Array([1, 2, 3]), buffer: new Uint16Array([4, 5]),
+        bytes: new Uint8Array([1, 2, 3]), buffer: typed,
+        arrayBuffer: new Uint8Array([6, 7]).buffer,
+        offsetBuffer,
+        dataView,
         nested: [{ value: 'ok' }]
     };
     const bytes = encode(value, { operators: true });
@@ -26,8 +36,43 @@ test('binary serialization preserves nested application values and binary types'
     assert.equal(result.bigint, value.bigint);
     assert.equal(result.date.getTime(), value.date.getTime());
     assert.deepEqual(result.bytes, value.bytes);
-    assert.deepEqual(result.buffer, value.buffer);
+    assert.equal(result.bytes.constructor, Uint8Array);
+    assert.equal(result.buffer.constructor, Uint8Array);
+    assert.deepEqual(result.buffer, typedBytes);
+    assert.equal(result.buffer.byteLength, typed.byteLength);
+    assert.equal(result.arrayBuffer.constructor, Uint8Array);
+    assert.deepEqual(result.arrayBuffer, new Uint8Array([6, 7]));
+    assert.equal(result.offsetBuffer.constructor, Uint8Array);
+    assert.deepEqual(result.offsetBuffer, offsetBufferBytes);
+    assert.equal(result.offsetBuffer.byteLength, 2);
+    assert.equal(result.dataView.constructor, Uint8Array);
+    assert.deepEqual(result.dataView, new Uint8Array(dataViewBuffer, 1, 2));
     assert.deepEqual(result.nested, value.nested);
+});
+
+test('prepared binary references are object-local and ordinary binary-like values stay ordinary', () => {
+    const value = {
+        execute: 'db.object.create',
+        object: [
+            {
+                src: { $binary: 0 },
+                $binary: [new Uint8Array([1, 2, 3])],
+                literal: 'binary[0]',
+                binary: 'ordinary application property'
+            },
+            {
+                src: { $binary: 0 },
+                $binary: [Buffer.from([4, 5, 6])]
+            }
+        ]
+    };
+    const encoded = encodeSegments(value, { operators: false });
+    assert.deepEqual(encoded.binaries.map(section => [...section]), [[1, 2, 3], [4, 5, 6]]);
+    const decoded = decodeSegments(encoded, { operators: true });
+    assert.deepEqual(decoded.object[0].src, new Uint8Array([1, 2, 3]));
+    assert.deepEqual(decoded.object[1].src, new Uint8Array([4, 5, 6]));
+    assert.equal(decoded.object[0].literal, 'binary[0]');
+    assert.equal(decoded.object[0].binary, 'ordinary application property');
 });
 
 test('socket payloads send a readable JSON message when they have no binary sections', () => {
@@ -94,6 +139,8 @@ test('Socket Server reassembles and preserves operators and binary sections', as
             value: '雪🙂'.repeat(20_000),
             image: new Uint8Array([0, 127, 255]),
             preview: new Uint16Array([256, 65535]),
+            literal: 'binary[0]',
+            binary: 'ordinary application property',
             large: Uint8Array.from({ length: 128 * 1024 }, (_, index) => index & 255)
         }]
     };
@@ -101,12 +148,14 @@ test('Socket Server reassembles and preserves operators and binary sections', as
     assert.equal(received.length, 1);
     assert.deepEqual(received[0].created, { $date: 1234 });
     assert.equal(received[0].object[0].value, value.object[0].value);
-    assert.equal(received[0].object[0].image, 'binary[0]');
-    assert.deepEqual(received[0].binary[0].$Uint8Array, value.object[0].image);
-    assert.equal(received[0].object[0].preview, 'binary[1]');
-    assert.deepEqual(received[0].binary[1].$Uint16Array, new Uint8Array(value.object[0].preview.buffer));
-    assert.equal(received[0].object[0].large, 'binary[2]');
-    assert.deepEqual(received[0].binary[2].$Uint8Array, value.object[0].large);
+    assert.deepEqual(received[0].object[0].image, { $binary: 0 });
+    assert.deepEqual(received[0].object[0].$binary[0], value.object[0].image);
+    assert.deepEqual(received[0].object[0].preview, { $binary: 1 });
+    assert.deepEqual(received[0].object[0].$binary[1], new Uint8Array(value.object[0].preview.buffer, value.object[0].preview.byteOffset, value.object[0].preview.byteLength));
+    assert.deepEqual(received[0].object[0].large, { $binary: 2 });
+    assert.deepEqual(received[0].object[0].$binary[2], value.object[0].large);
+    assert.equal(received[0].object[0].literal, 'binary[0]');
+    assert.equal(received[0].object[0].binary, 'ordinary application property');
     let forwarded = received[0];
     for (let i = 0; i < 2; i++) {
         forwarded = decode(encode(forwarded, { operators: false }), { operators: false });

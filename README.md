@@ -66,15 +66,35 @@ The socket client automatically supplies connection metadata including `clientId
 
 ## Binary transport
 
-Socket encodes payloads with CoSON (`@cocreate/coson`). The CoSON frame contains UTF-8 JSON structure and raw binary sections; it remains a `Uint8Array` on the wire. Unchunked messages are sent as the CoSON frame directly. Messages above the configured limit are split into byte chunks, then reassembled before CoSON decoding. Socket does not convert frames to text or Base64.
+Socket uses CoSON (`@cocreate/coson`) to encode structured values and extract opaque binary sections. Socket frames those sections as raw bytes; it does not interpret MIME types, filenames, or other binary content metadata, and does not convert binary data to Base64 or text. After CoSON reconstruction, binary values are plain `Uint8Array` instances. The original native constructor, such as `Buffer` or `Uint16Array`, is not automatically restored.
 
-The browser client encodes and decodes with `{ operators: true }`, so supported native JavaScript types are reconstructed for client code. Socket Server explicitly decodes with `{ operators: false }`: it preserves non-binary operators and exposes raw binary sections through the root `$binary` container for application or AST processing. To forward an already prepared representation, pass `{ operators: false }` to `SocketServer.send(data, options)`; native server-created messages use the default `{ operators: true }`. Prepared binary envelopes require an ordinary object root with a non-empty root `$binary` array, as defined by CoSON.
+CoSON prepared representations can keep binary sections in an object-local `$binary` collection and refer to them with numeric operators:
+
+```js
+{
+  execute: "db.object.create",
+  object: [{
+    src: { $binary: 0 },
+    $binary: [new Uint8Array([1, 2, 3])]
+  }]
+}
+```
+
+A property named `binary` and a string such as `"binary[0]"` remain ordinary application data. The `$binary` operator is the reference; each containing object owns its collection.
+
+The browser client serializes native values with CoSON `{ operators: true }`. Socket Server also uses native operator handling for its ordinary send path. When forwarding a prepared representation, `SocketServer.send(data, { operators: false })` preserves existing operators and binary collections for the next CoSON hop. Raw native binary extraction is not implied for every `operators: false` serialization path.
+
+Native `Blob` and `File` values are supported by applicable CoSON serialization paths. Socket reads Blob content incrementally in slices no larger than the configured frame size, and backpressure is checked before extracting the next slice. The sender does not need to materialize the full Blob before transmission. File name and type metadata are not automatically carried in a binary section. The receiver assembles complete binary sections before application decoding, so this is not progressive application-level streaming and total sender or receiver memory is not limited to one frame.
+
+CoSON's serialization version is preserved in Socket's segmented envelope. The `$cosonSegments` marker identifies Socket's envelope format and is independent of the CoSON version. Historical envelopes without a version remain supported; CoSON applies version-specific binary reference validation. Normalized version 5 binary references require compatible CoSON implementations across connected processes, so deployments should coordinate dependency revisions. Socket does not negotiate versions or promise arbitrary mixed-version compatibility.
+
+Transport limits are: a default frame size of 64 KiB, configurable from 16 to 1,024 KiB; 256 MiB maximum per binary section; 512 MiB aggregate receive buffering; 16 concurrent incomplete binary transfers; 64 pending message descriptions; and 1,024 section IDs per message. The client deferred queue is limited to 1,000 messages and 8 MiB.
+
+A binary transfer has a fixed 60-second lifetime from its first chunk; later chunks do not extend that lifetime, so a progressing transfer can still expire. An incomplete message description expires after 60 seconds without valid associated section progress. A completed section not yet associated with a message also expires after 60 seconds of inactivity. Closing a connection clears its pending segment state.
 
 Operator execution, authorization, workflows, CRUD and selective reconstruction belong to application services or the AST engine. Socket Core owns Node WebSocket connections, binary transport, chunking, reassembly and delivery; browser clients continue to use the native WebSocket.
 
-On Node.js, Core's `sendEnvelope()` and `receiveEnvelope()` coordinate CoSON encoding, segmentation, WebSocket messages, reassembly and buffer release as one connection flow. Browser clients keep native WebSocket while using the same Socket segmentation transport.
-
-Set `socket.frameSize` through CoCreate's existing configuration system in KiB. It defaults to `64` and accepts integer values from `16` through `1024`.
+On Node.js, Core's `sendEnvelope()` and `receiveEnvelope()` coordinate CoSON encoding, segmentation, WebSocket messages, reassembly and buffer release as one connection flow. Browser clients keep the platform WebSocket while using the same Socket segmentation transport.
 
 ## Client routing controls
 
