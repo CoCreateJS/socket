@@ -184,3 +184,41 @@ test('valid byte sections retain frame order and egress counts UTF-8 bytes plus 
         }
     }
 });
+
+test('segmented egress counts exact UTF-8 bytes with Node and portable accounting', async () => {
+    const values = [
+        '',
+        'ASCII envelope',
+        'é',
+        '漢',
+        '🙂',
+        '\ud800',
+        '\udc00',
+        'Aé漢🙂\ud800',
+        ('é漢🙂\ud800').repeat(64 * 1024),
+        JSON.stringify({ escaped: '\n\t\\"' }),
+        'x'.repeat(1024 * 1024)
+    ];
+    const originalBuffer = globalThis.Buffer;
+
+    try {
+        for (const usePortableFallback of [false, true]) {
+            if (usePortableFallback) globalThis.Buffer = undefined;
+
+            for (const text of values) {
+                const { socket, frames } = captureSocket();
+                const segments = {
+                    version: 5,
+                    flags: 0,
+                    index: null,
+                    json: JSON.stringify({ text }),
+                    binaries: []
+                };
+                const sent = await sendSocketSegments(socket, segments);
+                assert.equal(sent, new TextEncoder().encode(frames[0]).byteLength);
+            }
+        }
+    } finally {
+        globalThis.Buffer = originalBuffer;
+    }
+});

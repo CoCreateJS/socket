@@ -10,6 +10,8 @@ export function getSocketFrameSize(value = config.get('socket.frameSize')) {
 }
 
 function utf8ByteLength(value) {
+    const nativeByteLength = globalThis.Buffer?.byteLength;
+    if (typeof nativeByteLength === 'function') return nativeByteLength(value, 'utf8');
     let byteLength = 0;
     for (let index = 0; index < value.length; index++) {
         const code = value.charCodeAt(index);
