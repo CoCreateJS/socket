@@ -1,5 +1,5 @@
 import config from '@cocreate/config';
-import { createSegments, createSegmentManifest, SegmentAssembler } from './segments.js';
+import { createSegments, createSegmentManifest, getSegmentPayloadSize, validateSegmentSize, SegmentAssembler } from './segments.js';
 
 export function getSocketFrameSize(value = config.get('socket.frameSize')) {
     const kib = Number(value ?? 64);
@@ -7,6 +7,21 @@ export function getSocketFrameSize(value = config.get('socket.frameSize')) {
         throw new RangeError('socket.frameSize must be an integer from 16 to 1024 KiB');
     }
     return kib * 1024;
+}
+
+function utf8ByteLength(value) {
+    let byteLength = 0;
+    for (let index = 0; index < value.length; index++) {
+        const code = value.charCodeAt(index);
+        if (code <= 0x7f) byteLength++;
+        else if (code <= 0x7ff) byteLength += 2;
+        else if (code >= 0xd800 && code <= 0xdbff && index + 1 < value.length &&
+            value.charCodeAt(index + 1) >= 0xdc00 && value.charCodeAt(index + 1) <= 0xdfff) {
+            byteLength += 4;
+            index++;
+        } else byteLength += 3;
+    }
+    return byteLength;
 }
 
 async function sendMessage(socket, data, frameSize, deadline = Infinity) {
@@ -38,7 +53,9 @@ async function sendMessage(socket, data, frameSize, deadline = Infinity) {
 /** Send a CoSON envelope and its independently framed binary sections over a WebSocket. */
 export async function sendSocketSegments(socket, segments, options = {}) {
     const frameSize = options.frameSize ?? getSocketFrameSize();
+    validateSegmentSize(frameSize);
     const manifest = createSegmentManifest(segments.binaries);
+    for (const section of segments.binaries) getSegmentPayloadSize(section);
     const { messageId } = manifest;
     const binaryIds = manifest.segmentIds;
     const index = segments.index ? new TextDecoder().decode(segments.index) : null;
@@ -51,8 +68,9 @@ export async function sendSocketSegments(socket, segments, options = {}) {
         binaryIds,
         value: JSON.parse(segments.json)
     });
+    const envelopeBytes = utf8ByteLength(envelope);
     await sendMessage(socket, envelope, frameSize, options.deadline);
-    let sent = envelope.length;
+    let sent = envelopeBytes;
     for (let i = 0; i < segments.binaries.length; i++) {
         for (const segment of createSegments(segments.binaries[i], frameSize, { id: binaryIds[i] })) {
             await sendMessage(socket, segment, frameSize, options.deadline);

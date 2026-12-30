@@ -20,6 +20,29 @@ export function toUint8Array(value) {
     throw new TypeError("Segment payload must be binary");
 }
 
+/** Return a supported section's byte size without reading or copying its contents. */
+export function getSegmentPayloadSize(value, { allowBlob = false } = {}) {
+    let size;
+    if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) size = value.byteLength;
+    else if (allowBlob && typeof Blob !== 'undefined' && value instanceof Blob) size = value.size;
+    else throw new TypeError("Segment payload must be binary");
+
+    if (!Number.isSafeInteger(size) || size < 0) {
+        throw new RangeError("Invalid segment payload size");
+    }
+    if (size > MAX_TRANSFER_SIZE) {
+        throw new RangeError(`Segment transfer exceeds ${MAX_TRANSFER_SIZE} bytes`);
+    }
+    return size;
+}
+
+export function validateSegmentSize(segmentSize) {
+    if (!Number.isSafeInteger(segmentSize) || segmentSize <= 0) {
+        throw new RangeError("segmentSize must be a positive safe integer");
+    }
+    return segmentSize;
+}
+
 function frame(payload, type, id = 0, offset = 0, total = payload.byteLength) {
     const result = new Uint8Array(HEADER_SIZE + payload.byteLength);
     result.set(MAGIC);
@@ -51,34 +74,30 @@ export function createSegmentManifest(segments) {
 }
 
 export function* createSegments(payload, segmentSize = DEFAULT_SEGMENT_SIZE, options = {}) {
+    const payloadSize = getSegmentPayloadSize(payload);
     payload = toUint8Array(payload);
-    if (!Number.isSafeInteger(segmentSize) || segmentSize <= 0) {
-        throw new RangeError("segmentSize must be a positive safe integer");
-    }
-    if (payload.byteLength > MAX_TRANSFER_SIZE) {
-        throw new RangeError(`Segment transfer exceeds ${MAX_TRANSFER_SIZE} bytes`);
-    }
+    validateSegmentSize(segmentSize);
     const requestedId = options?.id;
     if (requestedId !== undefined && (!Number.isInteger(requestedId) || requestedId <= 0 || requestedId > 0xffffffff)) {
         throw new RangeError("Segment id must be a nonzero uint32");
     }
-    if (payload.byteLength <= segmentSize && requestedId === undefined) {
+    if (payloadSize <= segmentSize && requestedId === undefined) {
         yield payload;
         return;
     }
 
     const id = requestedId ?? createSegmentId();
-    if (payload.byteLength <= segmentSize) {
+    if (payloadSize <= segmentSize) {
         yield frame(payload, SINGLE, id);
         return;
     }
-    for (let offset = 0; offset < payload.byteLength; offset += segmentSize) {
+    for (let offset = 0; offset < payloadSize; offset += segmentSize) {
         yield frame(
-            payload.subarray(offset, Math.min(offset + segmentSize, payload.byteLength)),
+            payload.subarray(offset, Math.min(offset + segmentSize, payloadSize)),
             CHUNK,
             id,
             offset,
-            payload.byteLength
+            payloadSize
         );
     }
 }

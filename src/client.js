@@ -29,6 +29,7 @@ import Authenticate from "@cocreate/authenticate/src/client.js";
 import { defaultSocketConfig, resolveSocketConfig } from "./core/config.js";
 import { createBackoff } from "./core/backoff.js";
 import { getSocketFrameSize, sendSocketSegments, receiveSocketSegment, releaseSocketSegments, clearSocketSegments } from "./core/transport.js";
+import { getSegmentPayloadSize } from "./core/segments.js";
 import { receiveMessage } from "./core/receive.js";
 
 const isBrowser = typeof window !== "undefined";
@@ -759,9 +760,11 @@ const CoCreateSocketClient = {
 
     deferredMessageSize(data) {
         const encoded = encodeSegments(data, { operators: true });
-        return new TextEncoder().encode(encoded.json).byteLength +
+        const size = new TextEncoder().encode(encoded.json).byteLength +
             (encoded.index?.byteLength || 0) +
-            encoded.binaries.reduce((size, binary) => size + binary.byteLength, 0);
+            encoded.binaries.reduce((total, binary) => total + getSegmentPayloadSize(binary, { allowBlob: true }), 0);
+        if (!Number.isSafeInteger(size) || size < 0) throw new RangeError("Invalid deferred message size");
+        return size;
     },
 
     enqueueDeferred(data, first = false, stateKey = data.uuid, duration) {
