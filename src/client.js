@@ -1005,11 +1005,11 @@ const CoCreateSocketClient = {
             if (location.protocol.startsWith("about:")) {
                 if (
                     window.parent &&
-                    window.parent.location.protocol !== "https:"
+                    window.parent.location.protocol === "http:"
                 ) {
                     protocol = "ws";
                 }
-            } else if (location.protocol !== "https:") protocol = "ws";
+            } else if (location.protocol === "http:") protocol = "ws";
         } else if (typeof host === "string" && host.includes("127.0.0.1")) {
             protocol = "ws";
         }
