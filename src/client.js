@@ -1095,7 +1095,7 @@ const CoCreateSocketClient = {
             createdAt: Date.now()
         });
 
-        config.set(
+        window.localStorage.setItem(
             "localSocketMessage",
             JSON.stringify({ _id, organizationId })
         );
